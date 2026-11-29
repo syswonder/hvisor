@@ -110,6 +110,14 @@ config ISA_SVPBMT
 	  Enable the RISC-V Svpbmt extension. This sets HENVCFG.PBMTE so that
 	  guests can use page-based memory types in their page-table entries.
 
+config ISA_SVADU
+	bool "Svadu (hardware PTE accessed and dirty bit updates)"
+	depends on !HYPERVISOR_V0_6
+	default n
+	help
+	  Set HENVCFG.ADUE so hardware updates the accessed and dirty bits
+	  in VS-stage page tables.
+
 config ISA_CMO
 	bool "CMO (Base Cache Management Operations)"
 	default n
