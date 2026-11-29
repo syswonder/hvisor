@@ -175,7 +175,7 @@ static void virtio_net_event_handler(int fd, int epoll_type, void *param) {
 
 static void virtq_tx_handle_one_request(VirtIODevice *vdev, VirtQueue *vq,
                                         uint16_t *out_indices,
-                                        uint32_t *out_lens, size_t *out_count) {
+                                        size_t *out_count) {
     NetDev *net = vdev->dev;
     if (net->tapfd == -1) {
         log_error("tap device is invalid");
@@ -195,7 +195,6 @@ static void virtq_tx_handle_one_request(VirtIODevice *vdev, VirtQueue *vq,
         log_error("process_descriptor_chain_buf failed: %d", n);
         vq->last_avail_idx++;
         out_indices[*out_count] = idx;
-        out_lens[*out_count] = 0;
         (*out_count)++;
         return;
     }
@@ -204,7 +203,6 @@ static void virtq_tx_handle_one_request(VirtIODevice *vdev, VirtQueue *vq,
     if ((size_t)req.out_iov[0].iov_len < header_len) {
         log_error("malformed TX packet: iov[0] too small for header");
         out_indices[*out_count] = idx;
-        out_lens[*out_count] = 0;
         (*out_count)++;
         return;
     }
@@ -228,7 +226,6 @@ static void virtq_tx_handle_one_request(VirtIODevice *vdev, VirtQueue *vq,
         log_error("write tap failed, errno %d", errno);
     }
     out_indices[*out_count] = idx;
-    out_lens[*out_count] = (len < 0) ? 0 : all_len;
     (*out_count)++;
 }
 
@@ -236,12 +233,12 @@ static int virtio_net_txq_notify_handler(VirtIODevice *vdev, VirtQueue *vq) {
     log_debug("virtio_net_txq_notify_handler");
     virtqueue_disable_notify(vq);
     uint16_t batch_indices[VIRTQUEUE_NET_MAX_SIZE];
-    uint32_t batch_lens[VIRTQUEUE_NET_MAX_SIZE];
+    // TX descriptors are device-readable, so no bytes are written back.
+    uint32_t batch_lens[VIRTQUEUE_NET_MAX_SIZE] = {0};
     size_t batch_count = 0;
     for (;;) {
         while (!virtqueue_is_empty(vq)) {
-            virtq_tx_handle_one_request(vdev, vq, batch_indices, batch_lens,
-                                        &batch_count);
+            virtq_tx_handle_one_request(vdev, vq, batch_indices, &batch_count);
         }
         if (batch_count > 0) {
             update_used_ring_batch(vq, batch_indices, batch_lens, batch_count);

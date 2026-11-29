@@ -22,72 +22,84 @@
 #include <sys/time.h>
 #include <termios.h>
 
-static uint8_t trashbuf[1024];
-
 static ConsoleDev *init_console_dev() {
-    ConsoleDev *dev = (ConsoleDev *)malloc(sizeof(ConsoleDev));
+    ConsoleDev *dev = calloc(1, sizeof(*dev));
     if (!dev)
         return NULL;
+    if (pthread_mutex_init(&dev->rx_lock, NULL) != 0) {
+        free(dev);
+        return NULL;
+    }
     dev->config.cols = 80;
     dev->config.rows = 25;
     dev->master_fd = -1;
     dev->slave_keepalive_fd = -1;
-    dev->rx_ready = -1;
-    dev->event = NULL;
     return dev;
 }
 
 static void virtio_console_event_handler(int fd, int epoll_type, void *param) {
-    // log_debug("%s", __func__);
     VirtIODevice *vdev = (VirtIODevice *)param;
     ConsoleDev *dev = (ConsoleDev *)vdev->dev;
     VirtQueue *vq = &vdev->vqs[CONSOLE_QUEUE_RX];
-    int n;
-    ssize_t len;
-    struct iovec *iov = NULL;
-    uint16_t idx;
-
-    if (fd != dev->master_fd || !(epoll_type & EPOLLIN)) {
+    if (fd != dev->master_fd ||
+        !(epoll_type & (EPOLLIN | EPOLLERR | EPOLLHUP))) {
         log_error("Invalid console event");
         return;
     }
-    if (dev->master_fd <= 0 || vdev->type != VirtioTConsole) {
+    if (dev->master_fd < 0 || vdev->type != VirtioTConsole) {
         log_error("console event handler should not be called");
         return;
     }
-    if (dev->rx_ready <= 0) {
-        read(dev->master_fd, trashbuf, sizeof(trashbuf));
-        return;
-    }
-    if (virtqueue_is_empty(vq)) {
-        read(dev->master_fd, trashbuf, sizeof(trashbuf));
-        virtio_inject_irq(vq);
+    pthread_mutex_lock(&dev->rx_lock);
+    if (!dev->rx_ready) {
+        pthread_mutex_unlock(&dev->rx_lock);
         return;
     }
 
-    while (!virtqueue_is_empty(vq)) {
-        n = process_descriptor_chain(vq, &idx, &iov, NULL, 0, false);
+    bool completed = false;
+    // Bound one callback so queue stop can acquire rx_lock under load.
+    for (unsigned int left = vq->num; left && !virtqueue_is_empty(vq); left--) {
+        struct iovec *iov = NULL;
+        uint16_t idx;
+        int n = process_descriptor_chain(vq, &idx, &iov, NULL, 0, false);
         if (n < 1) {
             log_error("process_descriptor_chain failed");
+            free(iov);
+            dev->rx_ready = false;
             break;
         }
-        len = readv(dev->master_fd, iov, n);
-        if (len < 0 && errno == EWOULDBLOCK) {
-            log_debug("no more bytes");
-            vq->last_avail_idx--;
-            free(iov);
-            break;
-        } else if (len < 0) {
-            log_debug("Failed to read from console, errno is %d", errno);
+        ssize_t len;
+        do {
+            len = readv(fd, iov, n);
+        } while (len < 0 && errno == EINTR);
+        // A zero-capacity chain completes without consuming any PTY input.
+        if (len == 0) {
+            while (n > 0 && iov[n - 1].iov_len == 0)
+                n--;
+        }
+        if (len < 0 || (len == 0 && n > 0)) {
+            if (len == 0) {
+                log_warn("Console PTY read returned no data");
+                dev->rx_ready = false;
+            } else if ((errno != EAGAIN && errno != EWOULDBLOCK) ||
+                       (epoll_type & (EPOLLERR | EPOLLHUP))) {
+                log_warn("Failed to read from console, errno is %d", errno);
+                dev->rx_ready = false;
+            }
             vq->last_avail_idx--;
             free(iov);
             break;
         }
         update_used_ring(vq, idx, len);
+        completed = true;
         free(iov);
     }
-    virtio_inject_irq(vq);
-    return;
+    if (completed)
+        virtio_inject_irq(vq);
+    // Wait for another guest kick if the queue ran out of buffers or RX failed.
+    if (dev->rx_ready && !virtqueue_is_empty(vq))
+        dev->rx_ready = rearm_event(dev->event) == 0;
+    pthread_mutex_unlock(&dev->rx_lock);
 }
 
 static int virtio_console_init(VirtIODevice *vdev) {
@@ -111,8 +123,6 @@ static int virtio_console_init(VirtIODevice *vdev) {
         close(master_fd);
         return -1;
     }
-    dev->master_fd = master_fd;
-
     slave_name = ptsname(master_fd);
     if (slave_name == NULL) {
         log_error("Failed to get slave name, errno is %d", errno);
@@ -131,19 +141,26 @@ static int virtio_console_init(VirtIODevice *vdev) {
 
     // Disable line discipline to prevent the TTY
     // from echoing the characters sent from the master back to the master.
-    tcgetattr(slave_fd, &term_io);
+    dev->master_fd = master_fd;
+    dev->slave_keepalive_fd = slave_fd;
+    if (tcgetattr(slave_fd, &term_io) < 0) {
+        log_error("Failed to read console PTY settings, errno is %d", errno);
+        return -1;
+    }
     cfmakeraw(&term_io);
     term_io.c_oflag |= ONLCR;
-    tcsetattr(slave_fd, TCSAFLUSH, &term_io);
-    dev->slave_keepalive_fd = slave_fd;
+    if (tcsetattr(slave_fd, TCSAFLUSH, &term_io) < 0) {
+        log_error("Failed to configure console PTY, errno is %d", errno);
+        return -1;
+    }
 
     if (set_nonblocking(dev->master_fd) < 0) {
         log_error("Failed to set nonblocking mode");
         return -1;
     }
 
-    dev->event =
-        add_event(dev->master_fd, EPOLLIN, virtio_console_event_handler, vdev);
+    dev->event = add_event(dev->master_fd, EPOLLIN | EPOLLONESHOT,
+                           virtio_console_event_handler, vdev);
 
     if (dev->event == NULL) {
         log_error("Can't register console event");
@@ -157,11 +174,14 @@ static int virtio_console_rxq_notify_handler(VirtIODevice *vdev,
                                              VirtQueue *vq) {
     log_debug("%s", __func__);
     ConsoleDev *dev = (ConsoleDev *)vdev->dev;
-    if (dev->rx_ready <= 0) {
-        dev->rx_ready = 1;
-        virtqueue_disable_notify(vq);
+    pthread_mutex_lock(&dev->rx_lock);
+    int ret = 0;
+    if (vq->ready && !virtqueue_is_empty(vq)) {
+        ret = rearm_event(dev->event);
+        dev->rx_ready = ret == 0;
     }
-    return 0;
+    pthread_mutex_unlock(&dev->rx_lock);
+    return ret;
 }
 
 static void virtq_tx_handle_one_request(ConsoleDev *dev, VirtQueue *vq) {
@@ -169,7 +189,7 @@ static void virtq_tx_handle_one_request(ConsoleDev *dev, VirtQueue *vq) {
     uint16_t idx;
     ssize_t len;
     struct iovec *iov = NULL;
-    if (dev->master_fd <= 0) {
+    if (dev->master_fd < 0) {
         log_error("Console master fd is not ready");
         return;
     }
@@ -202,7 +222,24 @@ static int virtio_console_txq_notify_handler(VirtIODevice *vdev,
     return 0;
 }
 
-static void virtio_console_reset(VirtIODevice *vdev) { (void)vdev; }
+static void virtio_console_set_queue_ready(VirtIODevice *vdev, VirtQueue *vq,
+                                           uint8_t ready) {
+    if (vq->vq_idx != CONSOLE_QUEUE_RX) {
+        vq->ready = ready;
+        return;
+    }
+
+    ConsoleDev *dev = vdev->dev;
+    pthread_mutex_lock(&dev->rx_lock);
+    vq->ready = ready;
+    if (!ready)
+        dev->rx_ready = false;
+    pthread_mutex_unlock(&dev->rx_lock);
+}
+
+static void virtio_console_reset(VirtIODevice *vdev) {
+    virtio_console_set_queue_ready(vdev, &vdev->vqs[CONSOLE_QUEUE_RX], 0);
+}
 
 static void virtio_console_close(VirtIODevice *vdev) {
     if (!vdev)
@@ -220,6 +257,7 @@ static void virtio_console_close(VirtIODevice *vdev) {
             close(dev->master_fd);
         if (dev->slave_keepalive_fd >= 0)
             close(dev->slave_keepalive_fd);
+        pthread_mutex_destroy(&dev->rx_lock);
         free(dev);
         vdev->dev = NULL;
     }
@@ -245,6 +283,7 @@ const struct virtio_device_ops virtio_console_ops = {
     .init = virtio_console_do_init,
     .close = virtio_console_close,
     .reset = virtio_console_reset,
+    .set_queue_ready = virtio_console_set_queue_ready,
     .notify_handlers =
         {
             [CONSOLE_QUEUE_RX] = virtio_console_rxq_notify_handler,

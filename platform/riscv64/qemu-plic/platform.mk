@@ -12,7 +12,8 @@ zone0_dtb    := $(image_dir)/dts/zone0.dtb
 
 QEMU_ARGS := -machine virt,aclint=on # ,iommu-sys=on # -d trace:*iommu*
 QEMU_ARGS += -bios default
-QEMU_ARGS += -cpu rva23s64
+# Asterinas defaults to Sv48 and relies on hardware updates of PTE A/D bits.
+QEMU_ARGS += -cpu rva23s64,sv48=on,svadu=on,svade=off
 QEMU_ARGS += -smp 4
 QEMU_ARGS += -m 4G
 QEMU_ARGS += -nographic
