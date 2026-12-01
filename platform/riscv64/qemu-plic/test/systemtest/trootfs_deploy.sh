@@ -8,7 +8,7 @@ set -x            # Print commands for debugging
 WORKSPACE_ROOT="${GITHUB_WORKSPACE:-$(pwd)}"
 ROOTFS_DIR="${WORKSPACE_ROOT}/platform/riscv64/qemu-plic/image/virtdisk/rootfs"
 LINUX_KERNEL_DIR="${WORKSPACE_ROOT}/platform/riscv64/qemu-plic/image/virtdisk/linux_v6.10-rc1"
-HVISOR_TOOL_DIR="${WORKSPACE_ROOT}/platform/riscv64/qemu-plic/image/virtdisk/hvisor-tool"
+HVISOR_TOOL_DIR="${WORKSPACE_ROOT}/hvisor-tool"
 CONFIG_DIR="${WORKSPACE_ROOT}/platform/riscv64/qemu-plic/configs"
 TEST_DIR="${WORKSPACE_ROOT}/platform/riscv64/qemu-plic/test/systemtest"
 DTS_DIR="${WORKSPACE_ROOT}/platform/riscv64/qemu-plic/image/dts"
@@ -27,9 +27,11 @@ mount_rootfs() {
 }
 
 prepare_sources() {
-    echo "=== Cloning required repositories ==="
+    echo "=== Preparing sources ==="
     git clone https://github.com/CHonghaohao/linux_v6.10-rc1.git || return 1
-    git clone https://github.com/syswonder/hvisor-tool.git || return 1
+    if [ ! -f "${HVISOR_TOOL_DIR}/cJSON/cJSON.c" ]; then
+        git -C "${WORKSPACE_ROOT}" submodule update --init --recursive hvisor-tool/cJSON || return 1
+    fi
 }
 
 build_hvisor_tool() {
