@@ -22,6 +22,7 @@ use crate::device::irqchip::gicv2::gich::{
     GICH, GICV2_GICH_HCR_EN, GICV2_GICH_VMCR_PMR_SHIFT, GICV2_GICH_VMCR_VEM,
     GICV2_GICH_VMCR_VMGRP0EN,
 };
+use crate::device::irqchip::gicv2::lr::MAINTENANCE_INTERRUPT;
 use crate::device::irqchip::gicv2::GICV2;
 use spin::Once;
 use tock_registers::interfaces::{Readable, Writeable};
@@ -121,8 +122,10 @@ impl GicCpuInterface {
         let gicd_ispend = GICD.get().unwrap().get_spendsgir(0);
         GICD.get().unwrap().set_icactiver(0, gicd_isactive & 0xffff);
         GICD.get().unwrap().set_cpendsgir(0, gicd_ispend & 0xffff);
-        // re-enable all SGIs
-        GICD.get().unwrap().set_isenabler(0, 0x0000FFFF);
+        // Re-enable all SGIs and the maintenance interrupt.
+        GICD.get()
+            .unwrap()
+            .set_isenabler(0, 0x0000FFFF | 1 << MAINTENANCE_INTERRUPT);
         info!("GICV2: GICC init done.");
     }
 

@@ -108,8 +108,9 @@ impl Zone {
     pub fn irq_bitmap_init(&mut self, irqs_bitmap: &[BitmapWord]) {
         let zone_id = self.id();
         let mut inner = self.write();
-        // Enable each cpu's sgi and ppi access permission
-        inner.irq_bitmap_mut()[0] = 0xffff_ffff;
+        // Enable each cpu's sgi and ppi access permission, except the
+        // maintenance interrupt that hvisor owns.
+        inner.irq_bitmap_mut()[0] = 0xffff_ffff & !(1 << MAINTENANCE_INTERRUPT);
 
         for i in 0..irqs_bitmap.len() {
             let word = irqs_bitmap[i];
