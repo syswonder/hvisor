@@ -8,7 +8,7 @@ set -x            # Print commands for debugging
 WORKSPACE_ROOT="${GITHUB_WORKSPACE:-$(pwd)}"
 ROOTFS_DIR="${WORKSPACE_ROOT}/platform/x86_64/qemu/image/virtdisk/rootfs"
 LINUX_SRC_DIR="${WORKSPACE_ROOT}/platform/x86_64/qemu/image/virtdisk/linux"
-HVISOR_TOOL_DIR="${WORKSPACE_ROOT}/platform/x86_64/qemu/image/virtdisk/hvisor-tool"
+HVISOR_TOOL_DIR="${WORKSPACE_ROOT}/hvisor-tool"
 CONFIG_DIR="${WORKSPACE_ROOT}/platform/x86_64/qemu/configs"
 TEST_DIR="${WORKSPACE_ROOT}/platform/x86_64/qemu/test/systemtest"
 LINUX_KERNEL_IMAGE_DIR="${WORKSPACE_ROOT}/platform/x86_64/qemu/image/kernel"
@@ -28,7 +28,7 @@ mount_rootfs() {
 }
 
 prepare_sources() {
-    echo "=== Cloning required repositories ==="
+    echo "=== Preparing sources ==="
     git clone https://github.com/torvalds/linux -b v5.19 --depth=1 || return 1
     cd linux
     git checkout v5.19
@@ -36,11 +36,9 @@ prepare_sources() {
     make ARCH=x86_64 olddefconfig
     make modules_prepare
     cd ..
-    git clone https://github.com/syswonder/hvisor-tool.git || return 1
-    cd hvisor-tool
-    # TODO: no checkout
-    git checkout dev-x86_64
-    cd ..
+    if [ ! -f "${HVISOR_TOOL_DIR}/cJSON/cJSON.c" ]; then
+        git -C "${WORKSPACE_ROOT}" submodule update --init --recursive hvisor-tool/cJSON || return 1
+    fi
 }
 
 build_hvisor_tool() {
