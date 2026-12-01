@@ -155,10 +155,6 @@ def finishGithubCheck(String checkName, String buildResult) {
     publishGithubCheckCompleted(checkName, conclusion)
 }
 
-def hasCiTests() {
-    return getBidConfig(loadCiYaml(), env.BID) != null
-}
-
 def toolchainPathShell() {
     return "export PATH=${env.CARGO_HOME}/bin:${env.TOOLCHAIN_PATHS}:\$PATH"
 }
@@ -182,33 +178,6 @@ def kconfigSetupShell(String arch, String board) {
         fi
         make defconfig ARCH=${arch} BOARD=${board} BID=
     """
-}
-
-/** Keep the curated CI BID inventory separate from platform-directory discovery. */
-def matrixBids() {
-    return [
-        'aarch64/imx8mp',
-        'aarch64/jeston-orin',
-        'aarch64/ok6254-c',
-        'aarch64/phytium-pi',
-        'aarch64/qemu-gicv2',
-        'aarch64/qemu-gicv3',
-        'aarch64/rk3568',
-        'aarch64/rk3588',
-        'aarch64/sysoul_x3300',
-        'aarch64/zcu102',
-        'loongarch64/ls3a5000',
-        'loongarch64/ls3a6000',
-        'riscv64/hifive-premier-p550',
-        'riscv64/megrez',
-        'riscv64/qemu-aia',
-        'riscv64/qemu-plic',
-        'riscv64/ur-dp1000',
-        'x86_64/ecx-2300f-peg',
-        'x86_64/nuc14mnk',
-        'x86_64/qemu',
-        'x86_64/qemu_asterinas',
-    ]
 }
 
 def compileMatrixCell() {
@@ -370,16 +339,14 @@ def runMatrixCell(String bid, Map profile) {
                 stage("${bid} / Compile") {
                     compileMatrixCell()
                 }
-                if (hasCiTests()) {
-                    stage("${bid} / Build hvisor-tool") {
-                        buildMatrixTool()
-                    }
-                    stage("${bid} / Prepare test") {
-                        prepareMatrixTest()
-                    }
-                    stage("${bid} / Run test cases") {
-                        runMatrixTests()
-                    }
+                stage("${bid} / Build hvisor-tool") {
+                    buildMatrixTool()
+                }
+                stage("${bid} / Prepare test") {
+                    prepareMatrixTest()
+                }
+                stage("${bid} / Run test cases") {
+                    runMatrixTests()
                 }
             }
         } catch (FlowInterruptedException interrupted) {
@@ -474,12 +441,17 @@ def runMatrixWorker(String worker, String stateFile, Map setup) {
 }
 
 def runBoundedMatrix() {
-    def bids = matrixBids()
-    // A configured test (including a BID alias) must never silently disappear.
+    def compileBids = readFile('jenkins/compile-bids.txt').readLines()
+    def bids = []
     for (def entry : loadCiYaml().bids) {
-        def bid = (entry?.bid ?: '').toString().trim()
-        if (!bids.contains(bid)) {
-            error("jenkins/ci.yaml BID is missing from CI matrix: ${bid}")
+        if (entry?.tests != null) {
+            def bid = (entry.bid ?: '').toString().trim()
+            def arch = parseBid(bid).arch
+            def board = platformBoard(bid, entry.platform_board?.toString() ?: '')
+            if (!compileBids.contains("${arch}/${board}".toString())) {
+                error("jenkins/ci.yaml BID ${bid} maps to ${arch}/${board}, missing from compile-bids.txt")
+            }
+            bids.add(bid)
         }
     }
 
@@ -638,7 +610,7 @@ pipeline {
             }
         }
 
-        stage('Multi-Platform Matrix') {
+        stage('Integration Tests') {
             steps {
                 script { runBoundedMatrix() }
             }

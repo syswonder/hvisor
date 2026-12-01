@@ -20,17 +20,14 @@ from ci_scheduler import (
     order_bids,
     stop_dispatch,
 )
-from sync_bid_matrix import find_bid_values_block
-
 
 JENKINS_DIR = Path(__file__).resolve().parents[1]
-ROOT = JENKINS_DIR.parent
 
 
 def matrix_bids():
-    lines = (ROOT / "Jenkinsfile").read_text().splitlines(keepends=True)
-    first, last, _ = find_bid_values_block(lines)
-    return [line.strip().strip(",").strip("'") for line in lines[first + 1 : last]]
+    # Exercise the rolling queue with the original full workload.
+    compile_bids = (JENKINS_DIR / "compile-bids.txt").read_text().splitlines()
+    return [*compile_bids, "x86_64/qemu_asterinas"]
 
 
 def make_state():

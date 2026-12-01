@@ -1,0 +1,35 @@
+name: Compile
+
+on:
+  push:
+    branches:
+      - dev
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compile:
+    name: Compile
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends device-tree-compiler python3-venv u-boot-tools
+          rustup show
+          cargo install cargo-binutils --version 0.4.0 --locked
+
+      - name: Compile CI platforms
+        env:
+          TERM: xterm
+        run: bash jenkins/compile_platforms.sh
