@@ -36,7 +36,7 @@
                     "addr": "0x5950f400",
                     "len": "0x200",
                     "irq": 11,
-                    "img": "rootfs2.img",
+                    "img": "/dev/vdb",
                     "status": "enable"
                 }
             ]
