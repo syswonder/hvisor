@@ -191,6 +191,7 @@ static bool hvisor_zone_is_alive(u32 zone_id) {
     zone_info_t *zones;
     bool found = false;
     int count;
+    int i;
 
     zones = kcalloc(MAX_ZONES, sizeof(*zones), GFP_KERNEL);
     if (!zones)
@@ -203,7 +204,7 @@ static bool hvisor_zone_is_alive(u32 zone_id) {
                 count, zone_id);
         found = true;
     } else {
-        for (int i = 0; i < count; i++)
+        for (i = 0; i < count; i++)
             if (zones[i].zone_id == zone_id) {
                 found = true;
                 break;
