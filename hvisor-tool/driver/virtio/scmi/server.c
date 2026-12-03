@@ -59,7 +59,8 @@ int hvisor_scmi_init(void) {
 
 void hvisor_scmi_cleanup(void) {
     /* Module unload must not leave resources enabled behind. */
-    for (u32 zone = 0; zone < MAX_ZONES; zone++) {
+    u32 zone;
+    for (zone = 0; zone < MAX_ZONES; zone++) {
         u32 released = 0;
 
         clock_zone_release(zone, &released);
