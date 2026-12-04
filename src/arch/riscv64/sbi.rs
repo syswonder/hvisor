@@ -20,10 +20,11 @@ use crate::arch::cpu::hartid_to_cpuid;
 #[cfg(isa_sstc)]
 use crate::arch::csr::{write_csr, CSR_VSTIMECMP};
 use crate::arch::vcpu::IRQ_VS_SOFT;
-use crate::cpu_data::{get_cpu_data, this_cpu_data, VcpuState};
+use crate::cpu_data::{get_cpu_data, this_cpu_data, this_zone, VcpuState};
 use crate::device::irqchip::GuestIrqSignal;
 use crate::event::{send_event, IPI_EVENT_WAKEUP};
 use crate::hypercall::HyperCall;
+use crate::memory::{addr, MemFlags, PAGE_SIZE};
 use core::sync::atomic::{AtomicU8, Ordering};
 #[cfg(not(isa_sstc))]
 use riscv::register::sie;
@@ -34,15 +35,16 @@ use sbi_spec::binary::{
     RET_ERR_ALREADY_AVAILABLE, RET_ERR_FAILED, RET_ERR_INVALID_PARAM, RET_ERR_NOT_SUPPORTED,
     RET_SUCCESS,
 };
-use sbi_spec::{base, hsm, legacy, rfnc, spi, time};
+use sbi_spec::{base, dbcn, hsm, legacy, rfnc, spi, time};
 
 // Reserved for hvisor-tool.
 pub const EID_HVISOR: usize = 0x114514;
 
 // Hvisor supported SBI extensions.
-pub const NUM_EXT: usize = 6;
+pub const NUM_EXT: usize = 7;
 pub const EXT_TABLE: [usize; NUM_EXT] = [
     base::EID_BASE,
+    dbcn::EID_DBCN,
     time::EID_TIME,
     hsm::EID_HSM,
     spi::EID_SPI,
@@ -145,6 +147,9 @@ pub fn sbi_vs_handler(current_cpu: &mut ArchCpu) {
         base::EID_BASE => {
             sbi_ret = sbi_base_handler(fid, current_cpu);
         }
+        dbcn::EID_DBCN => {
+            sbi_ret = sbi_dbcn_handler(fid, current_cpu);
+        }
         // Timer Extension (SBI Spec Chapter 6)
         time::EID_TIME => {
             sbi_ret = sbi_time_handler(fid, current_cpu);
@@ -203,6 +208,71 @@ pub fn sbi_vs_handler(current_cpu: &mut ArchCpu) {
         // This SBI call returns 0 upon success or an implementation specific negative error code.
         current_cpu.x[10] = sbi_ret.error as usize;
     }
+}
+
+/// Handle the guest debug console using the same firmware backend as legacy SBI.
+fn sbi_dbcn_handler(fid: usize, cpu: &ArchCpu) -> SbiRet {
+    let read = match fid {
+        dbcn::CONSOLE_WRITE_BYTE => {
+            return if firmware_console_putchar(cpu.x[10] & 0xff) == RET_SUCCESS {
+                SbiRet::success(0)
+            } else {
+                SbiRet::failed()
+            };
+        }
+        dbcn::CONSOLE_WRITE => false,
+        dbcn::CONSOLE_READ => true,
+        _ => return SbiRet::not_supported(),
+    };
+
+    let len = cpu.x[10];
+    let start = cpu.x[11];
+    if cpu.x[12] != 0 || start.checked_add(len).is_none() {
+        return SbiRet::invalid_param();
+    }
+    if len == 0 {
+        return SbiRet::success(0);
+    }
+
+    let zone = this_zone();
+    let guard = zone.read();
+    let memory = guard.gpm();
+    // RISC-V pt_init marks RAM executable and leaves device mappings non-executable.
+    let access = if read {
+        MemFlags::WRITE
+    } else {
+        MemFlags::READ
+    };
+    let mut valid = false;
+    memory.for_each_region(|region| {
+        valid |= region.flags.contains(MemFlags::EXECUTE | access)
+            && start >= region.start
+            && start + len <= region.start + region.size;
+    });
+    if !valid {
+        return SbiRet::invalid_param();
+    }
+
+    let Ok((phys, _, _)) = (unsafe { memory.page_table_query(start) }) else {
+        return SbiRet::invalid_param();
+    };
+    // SBI permits short transfers. Keep each call within one mapped page.
+    let len = len.min(PAGE_SIZE - addr::page_offset(start));
+    let ptr = addr::phys_to_virt(phys) as *mut u8;
+    for offset in 0..len {
+        if read {
+            let Some(byte) = sbi_console_getchar() else {
+                return SbiRet::success(offset);
+            };
+            unsafe { ptr.add(offset).write_volatile(byte) };
+        } else {
+            let byte = unsafe { ptr.add(offset).read_volatile() };
+            if firmware_console_putchar(byte as usize) != RET_SUCCESS {
+                return SbiRet::failed();
+            }
+        }
+    }
+    SbiRet::success(len)
 }
 
 /// Handle SBI Base Extension calls.

@@ -112,7 +112,6 @@ struct VirtQueue {
                                // the frontend driver of the backend processing
                                // progress Enabling this feature will change the
                                // flags field of the avail_ring
-    pthread_mutex_t used_ring_lock; // Used ring lock
 };
 
 static inline bool vq_is_empty(VirtQueue *vq) {
@@ -159,6 +158,7 @@ struct virtio_device_ops {
     int (*init)(VirtIODevice *vdev, const VirtioDeviceParams *params);
     void (*close)(VirtIODevice *vdev);
     void (*reset)(VirtIODevice *vdev);
+    void (*set_queue_ready)(VirtIODevice *vdev, VirtQueue *vq, uint8_t ready);
     void (*status_changed)(VirtIODevice *vdev, uint32_t status);
 #define VIRTIO_MAX_VQUEUES 4
     int (*notify_handlers[VIRTIO_MAX_VQUEUES])(VirtIODevice *, VirtQueue *);

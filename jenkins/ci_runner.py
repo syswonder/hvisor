@@ -225,12 +225,13 @@ def zone1_start(cfg: dict[str, Any], term: Terminal | None) -> int:
     if term is None:
         raise SystemExit("terminal backend is required")
     _, _ = run_and_print_quiet(term, "cd /root", quiet_seconds=1.0, max_duration=15.0)
-    _, _ = run_and_print_quiet(
+    # Hypervisor boot logs share the serial stream with the shell and can
+    # split a command status marker. Verify startup with the zone list below.
+    run_and_print_quiet_raw(
         term,
         "./boot_zone1.sh",
         quiet_seconds=15,
         max_duration=120.0,
-        check_exit=False,
     )
     zone_list_out, _ = run_and_print_quiet(
         term,

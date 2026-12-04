@@ -110,9 +110,9 @@ impl ArchCpu {
         // when building for that version.
         #[cfg(not(hypervisor_v0_6))]
         {
-            #[cfg(any(isa_sstc, isa_svpbmt, isa_cmo))]
+            #[cfg(any(isa_sstc, isa_svpbmt, isa_svadu, isa_cmo))]
             let mut henvcfg = 0;
-            #[cfg(not(any(isa_sstc, isa_svpbmt, isa_cmo)))]
+            #[cfg(not(any(isa_sstc, isa_svpbmt, isa_svadu, isa_cmo)))]
             let henvcfg = 0;
             #[cfg(isa_sstc)]
             {
@@ -126,6 +126,10 @@ impl ArchCpu {
             #[cfg(isa_svpbmt)]
             {
                 henvcfg |= HENVCFG_PBMTE;
+            }
+            #[cfg(isa_svadu)]
+            {
+                henvcfg |= HENVCFG_ADUE;
             }
             #[cfg(isa_cmo)]
             {

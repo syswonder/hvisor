@@ -182,6 +182,13 @@ void init_mmio_regs(VirtMmioRegs *regs, VirtioDeviceType type) {
 void virtio_dev_reset(VirtIODevice *vdev) {
     // When driver read first 4 encoded messages, it will reset dev.
     log_debug("virtio dev reset");
+
+    // Quiesce workers before clearing IRQ state or resetting the queues.
+    // A worker may need interrupt_lock to finish its last completion.
+    const struct virtio_device_ops *ops = virtio_lookup_ops(vdev->type);
+    if (ops && ops->reset)
+        ops->reset(vdev);
+
     pthread_mutex_lock(&vdev->interrupt_lock);
     if (vdev->interrupt_line_asserted) {
         if (virtio_deassert_line_locked(vdev) == 0) {
@@ -193,14 +200,6 @@ void virtio_dev_reset(VirtIODevice *vdev) {
     }
     pthread_mutex_unlock(&vdev->interrupt_lock);
     vdev->regs.status = 0;
-    int idx = vdev->regs.queue_sel;
-    vdev->vqs[idx].ready = 0;
-    // Run the device reset op before re-initializing the virtqueues: reset
-    // ops (e.g. virtio-blk's) quiesce worker threads that touch the vq
-    // structs, which must not race with virtqueue_reset() below.
-    const struct virtio_device_ops *ops = virtio_lookup_ops(vdev->type);
-    if (ops && ops->reset)
-        ops->reset(vdev);
     for (uint32_t i = 0; i < vdev->vqs_len; i++) {
         virtqueue_reset(&vdev->vqs[i], i);
     }
@@ -219,7 +218,6 @@ void virtqueue_reset(VirtQueue *vq, int idx) {
     vq->notify_handler = addr;
     vq->dev = dev;
     vq->queue_num_max = queue_num_max;
-    pthread_mutex_init(&vq->used_ring_lock, NULL);
 }
 
 // check if virtqueue has new requests
@@ -489,25 +487,10 @@ int process_descriptor_chain(VirtQueue *vq, uint16_t *desc_idx,
 }
 
 void update_used_ring(VirtQueue *vq, uint16_t idx, uint32_t iolen) {
-    volatile VirtqUsed *used_ring;
-    volatile VirtqUsedElem *elem;
-    uint16_t used_idx, mask;
-    // There is no need to worry about if used_ring is full, because used_ring's
-    // len is equal to descriptor table's.
-    write_barrier();
-    // pthread_mutex_lock(&vq->used_ring_lock);
-    used_ring = vq->used_ring;
-    used_idx = used_ring->idx;
-    mask = vq->num - 1;
-    elem = &used_ring->ring[used_idx++ & mask];
-    elem->id = idx;
-    elem->len = iolen;
-    used_ring->idx = used_idx;
-    write_barrier();
-    // pthread_mutex_unlock(&vq->used_ring_lock);
+    update_used_ring_batch(vq, &idx, &iolen, 1);
     log_debug(
         "update used ring: used_idx is %d, elem->idx is %d, vq->num is %d",
-        used_idx, idx, vq->num);
+        vq->used_ring->idx, idx, vq->num);
 }
 
 void update_used_ring_batch(VirtQueue *vq, const uint16_t *indices,
@@ -659,6 +642,8 @@ uint64_t virtio_mmio_read(VirtIODevice *vdev, uint64_t offset, unsigned size) {
         return vdev->vqs[vdev->regs.queue_sel].queue_num_max;
     case VIRTIO_MMIO_QUEUE_READY:
         log_debug("read VIRTIO_MMIO_QUEUE_READY");
+        if (vdev->regs.queue_sel >= vdev->vqs_len)
+            return 0;
         return vdev->vqs[vdev->regs.queue_sel].ready;
     case VIRTIO_MMIO_INTERRUPT_STATUS: {
         pthread_mutex_lock(&vdev->interrupt_lock);
@@ -777,11 +762,18 @@ void virtio_mmio_write(VirtIODevice *vdev, uint64_t offset, uint64_t value,
 
         vqs[regs->queue_sel].num = value;
         break;
-    case VIRTIO_MMIO_QUEUE_READY:
+    case VIRTIO_MMIO_QUEUE_READY: {
         log_debug("write VIRTIO_MMIO_QUEUE_READY");
-
-        vqs[regs->queue_sel].ready = value;
+        if (regs->queue_sel >= vdev->vqs_len)
+            break;
+        VirtQueue *vq = &vqs[regs->queue_sel];
+        const struct virtio_device_ops *ops = virtio_lookup_ops(vdev->type);
+        if (ops && ops->set_queue_ready)
+            ops->set_queue_ready(vdev, vq, value);
+        else
+            vq->ready = value;
         break;
+    }
     case VIRTIO_MMIO_QUEUE_NOTIFY:
         log_debug("****** zone %d %s queue notify begin ******", vdev->zone_id,
                   virtio_device_type_to_string(vdev->type));
@@ -1368,16 +1360,23 @@ int virtio_init() {
     // Map the virtio_bridge set by the kernel module to this space
     virtio_bridge = (struct virtio_bridge *)mmap(
         NULL, MMAP_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, ko_fd, 0);
-    if (virtio_bridge == (void *)-1) {
+    if (virtio_bridge == MAP_FAILED) {
         log_error("mmap failed");
-        goto unmap;
+        goto close_fds;
     }
 
     // Initialize event_monitor used by console and net devices
-    initialize_event_monitor();
+    if (initialize_event_monitor() < 0) {
+        munmap((void *)virtio_bridge, MMAP_SIZE);
+        goto close_fds;
+    }
     log_info("hvisor init okay!");
     return 0;
-unmap:
-    munmap((void *)virtio_bridge, MMAP_SIZE);
+close_fds:
+    virtio_bridge = NULL;
+    close(efd);
+    efd = -1;
+    close(ko_fd);
+    ko_fd = -1;
     return -1;
 }
