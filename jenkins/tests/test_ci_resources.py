@@ -28,8 +28,9 @@ class ProfileTests(unittest.TestCase):
 
     def test_initial_profile_is_explicitly_unvalidated(self):
         policy = load_policy(JENKINS_DIR / "resource_policy.json")
-        self.assertIsNone(select_profile(policy, 11263))
-        profile = select_profile(policy, 11264)
+        minimum = policy["pilot_profile"]["min_start_available_mib"]
+        self.assertIsNone(select_profile(policy, minimum - 1))
+        profile = select_profile(policy, minimum)
         self.assertEqual((profile["slots"], profile["cargo_jobs"]), (2, 2))
         self.assertFalse(profile["validated"])
 

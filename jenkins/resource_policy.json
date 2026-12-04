@@ -15,7 +15,7 @@
         "name": "pilot-2x2",
         "slots": 2,
         "cargo_jobs": 2,
-        "min_start_available_mib": 11264
+        "min_start_available_mib": 10240
     },
     "validated_profiles": []
 }

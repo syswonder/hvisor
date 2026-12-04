@@ -82,9 +82,10 @@ two active cells, two Cargo jobs per cell, and serial Make / Kbuild
 (`MAKEFLAGS=-j1`). This is a calibration starting point, not a proven safe
 capacity. Ordinary PRs run the configured integration jobs automatically.
 
-* Start the initial pilot on the current single-executor CI node with at
-  least 11 GiB effective available RAM. Linux `MemAvailable` is further
-  bounded by any readable finite cgroup-v2 ancestor memory limit.
+* Start the initial pilot on the current single-executor CI node when
+  effective available RAM reaches `pilot_profile.min_start_available_mib`.
+  Linux `MemAvailable` is further bounded by any readable finite cgroup-v2
+  ancestor memory limit.
 * Admission pauses below 4 GiB and resumes at 5 GiB. The sampler records
   pressure even while all slots are occupied. Startup and dispatch resource
   waits are bounded to five minutes. If memory does not recover,
