@@ -33,12 +33,31 @@ available memory, swap growth and exit code. Dependency and toolchain setup
 are outside the compile timer and included in the job duration.
 
 The Jenkins build parameter `COMPARE_JENKINS_COMPILE` selects the placement
-to measure. With it disabled, Jenkins goes directly to the five integration
-jobs while Actions compiles. With it enabled (the experiment default),
-Jenkins compiles before integration. Actions still supplies an independent
+to measure. By default, Jenkins goes directly to the five integration jobs
+while Actions compiles. With the parameter enabled, Jenkins compiles before
+integration. Actions still supplies an independent
 measurement on the same source. Compare paired successful runs on the same
 revision and record queue delay, Jenkins executor occupancy and time until
 the relevant checks complete. Include failed runs when reporting reliability.
+
+### Calibrate three integration slots
+
+Use **Build with Parameters** on the same revision for each run. Leave
+`COMPARE_JENKINS_COMPILE` disabled and finish each run before starting the next.
+
+1. Select `Default` to measure the checked-in two-slot, 10 GiB pilot.
+2. Select `3 slots / 10 GiB` to measure the effect of adding a slot.
+3. Select `3 slots / 8 GiB` to test the lower startup threshold. Collect two
+   successful runs with startup effective available memory between 8 and
+   8.5 GiB to validate operation near the threshold.
+
+Each three-slot run uses the checked-in Cargo job count and memory protection
+settings, with a pilot for that run. The build archives the applied policy as
+`policy.json` with the resource and result reports. Confirm that the three-slot
+runs reach `peak_active=3` and that all five BIDs pass. Compare integration time,
+minimum available memory, swap growth, dispatch pauses, and new OOM or Jenkins
+restart events. Include board retries in the elapsed time and record them
+separately.
 
 Jenkins workers take integration BIDs from a workspace-local rolling queue.
 A slot covers preparation, compilation, testing, and archiving because QEMU's

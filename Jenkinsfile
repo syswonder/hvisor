@@ -456,18 +456,34 @@ def runBoundedMatrix() {
     }
 
     String resourceDir = ciResourceDir()
+    String policyFile = "${resourceDir}/policy.json"
     String stateFile = "${resourceDir}/state.json"
     String stopFile = "${resourceDir}/monitor.stop"
     String metricsFile = "${resourceDir}/metrics.jsonl"
     sh "mkdir -p '${resourceDir}'"
     writeJSON file: "${resourceDir}/bids.json", json: bids
 
+    String selectedProfile = params.INTEGRATION_PROFILE ?: 'Default'
+    Map trialMinimums = ['3 slots / 10 GiB': 10240, '3 slots / 8 GiB': 8192]
+    def policy = readJSON file: 'jenkins/resource_policy.json', returnPojo: true
+    if (selectedProfile != 'Default') {
+        if (!trialMinimums.containsKey(selectedProfile)) {
+            error("Unknown integration profile: ${selectedProfile}")
+        }
+        policy.pilot_profile.name = 'pilot-3x2'
+        policy.pilot_profile.slots = 3
+        policy.pilot_profile.min_start_available_mib = trialMinimums[selectedProfile]
+        policy.validated_profiles = []
+    }
+    writeJSON file: policyFile, json: policy
+    echo "CI_RESOURCE_POLICY: ${selectedProfile}"
+
     def outcome
     def report
     try {
         def setup = readJSON returnPojo: true, text: sh(
             returnStdout: true,
-            script: "python3 jenkins/ci_scheduler.py init --state '${stateFile}' --policy jenkins/resource_policy.json --bids '${resourceDir}/bids.json'",
+            script: "python3 jenkins/ci_scheduler.py init --state '${stateFile}' --policy '${policyFile}' --bids '${resourceDir}/bids.json'",
         ).trim()
         echo "CI_RESOURCE_PROFILE: ${setup.profile.name}, slots=${setup.profile.slots}, cargo_jobs=${setup.profile.cargo_jobs}, validated=${setup.profile.validated}, available=${setup.available_mib} MiB"
         def workers = [:]
@@ -541,8 +557,10 @@ pipeline {
     agent any
 
     parameters {
-        booleanParam(name: 'COMPARE_JENKINS_COMPILE', defaultValue: true,
+        booleanParam(name: 'COMPARE_JENKINS_COMPILE', defaultValue: false,
             description: 'Also measure the serial compile on this Jenkins agent before running integration tests.')
+        choice(name: 'INTEGRATION_PROFILE', choices: ['Default', '3 slots / 10 GiB', '3 slots / 8 GiB'],
+            description: 'Select Default for the checked-in resource policy or a three-slot pilot for this build.')
     }
 
     options {
