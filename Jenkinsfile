@@ -233,7 +233,9 @@ def prepareMatrixTest() {
     }
 
     if (mode == 'qemu') {
-        def prepareScript = "jenkins/prepare.sh"
+        boolean gicv3 = arch == 'aarch64' && board == 'qemu-gicv3'
+        String prepareScript = gicv3 ? 'jenkins/prepare_qemu_gicv3.sh' : 'jenkins/prepare.sh'
+        String prepareEnv = gicv3 ? 'env' : 'sudo -E env'
         def externalFile = "${env.TEST_IMG_BASE}/${arch}/${artifactDir}"
         def configure = "./platform/${arch}/${board}/"
         echo "Prepare rootfs [BID=${env.BID}]"
@@ -245,14 +247,13 @@ def prepareMatrixTest() {
                 cp "${env.TEST_IMG_BASE}/${arch}/${board}/image/kernel/vmlinux.bin" "${configure}/image/kernel/vmlinux.bin"
                 cp "${env.TEST_IMG_BASE}/${arch}/${board}/image/virtdisk/rootfs1.img" "${configure}/image/virtdisk/rootfs1.img"
             fi
-            chmod +x "${prepareScript}"
-            sudo -E env \\
+            ${prepareEnv} \\
                 ARCH="${arch}" \\
                 BOARD="${board}" \\
                 KDIR="${kdir}" \\
                 WORKSPACE_ROOT="\$(pwd)" \\
                 HVISOR_TOOL_PATH="${env.HVISOR_TOOL_PATH}" \\
-                "${prepareScript}"
+                sh "${prepareScript}"
         """
     } else if (mode == 'board') {
         def tftpDir = (testsCfg.tftp_dir ?: env.TFTP_DIR).toString()

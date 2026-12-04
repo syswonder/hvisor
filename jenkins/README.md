@@ -57,6 +57,19 @@ flowchart TD
     SUCCESS -->|No| FAIL[CI FAILURE / ABORTED]
 ```
 
+## QEMU GICv3 images
+
+The GICv3 job writes the management tool, matching kernel module, Zone 1
+kernel, device tree, configuration and boot script to the ext4 image with
+`debugfs` from `e2fsprogs`. Jenkins runs this preparation without mounting
+the image. It stages the prepared Zone 0 kernel and root disk from
+`TEST_IMG_BASE`.
+
+With a platform configuration that uses `/dev/vdb` for the Zone 1 backend,
+also stage `image/virtdisk/rootfs2.ext4`. The CI preparation can recover the
+second disk from `/root/rootfs2.ext4` in an existing Zone 0 image. QEMU
+attaches the second disk through the platform's device arguments.
+
 ## First rollout and tuning
 
 `resource_policy.json` uses a pilot with three active cells, two Cargo jobs per
