@@ -28,9 +28,9 @@ class ProfileTests(unittest.TestCase):
 
     def test_initial_profile_is_explicitly_unvalidated(self):
         policy = load_policy(JENKINS_DIR / "resource_policy.json")
-        self.assertIsNone(select_profile(policy, 11263))
-        profile = select_profile(policy, 11264)
-        self.assertEqual((profile["slots"], profile["cargo_jobs"]), (2, 2))
+        self.assertIsNone(select_profile(policy, 10239))
+        profile = select_profile(policy, 10240)
+        self.assertEqual((profile["slots"], profile["cargo_jobs"]), (3, 2))
         self.assertFalse(profile["validated"])
 
     def test_select_fastest_validated_profile_or_lower_profile(self):

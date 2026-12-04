@@ -59,13 +59,12 @@ flowchart TD
 
 ## First rollout and tuning
 
-`resource_policy.json` deliberately starts with an **unvalidated** pilot:
-two active cells, two Cargo jobs per cell, and serial Make / Kbuild
-(`MAKEFLAGS=-j1`). This is a calibration starting point, not a proven safe
-capacity. Ordinary PRs run the configured integration jobs automatically.
+`resource_policy.json` uses a pilot with three active cells, two Cargo jobs per
+cell, and serial Make / Kbuild (`MAKEFLAGS=-j1`). Ordinary PRs run the
+configured integration jobs automatically.
 
 * Start the initial pilot on the current single-executor CI node with at
-  least 11 GiB effective available RAM. Linux `MemAvailable` is further
+  least 10 GiB effective available RAM. Linux `MemAvailable` is further
   bounded by any readable finite cgroup-v2 ancestor memory limit.
 * Admission pauses below 4 GiB and resumes at 5 GiB. The sampler records
   pressure even while all slots are occupied. Startup and dispatch resource
@@ -75,10 +74,9 @@ capacity. Ordinary PRs run the configured integration jobs automatically.
   Work already admitted can finish its normal test cleanup.
 * The 3 GiB reserve is a tuning target, not an operating-system-enforced
   memory limit. Existing Swap is observed, not enlarged as part of CI.
-* Once the first full run is safe, trial 3 cells x 2 jobs, then 4 x 2 only
-  if the previous samples leave sufficient margin. If CPU remains idle
-  and memory permits, trial 3 jobs at the already-safe cell count.
-  If 2 x 2 proves unsafe, use 1 x 1 as the next explicit calibration trial.
+* Use the three-slot samples to decide whether to trial 4 cells x 2 jobs.
+  If CPU remains idle and memory permits, trial 3 jobs at the already-safe
+  cell count. If 3 x 2 proves unsafe, trial 2 x 2 before trying 1 x 1.
   Change one dimension at a time in the isolated CI revision (keep
   `validated_profiles` empty for an explicit pilot trial); never automatically
   promote a pilot during a normal build.

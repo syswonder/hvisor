@@ -33,6 +33,7 @@ def matrix_bids():
 def make_state():
     policy = load_policy(JENKINS_DIR / "resource_policy.json")
     profile = select_profile(policy, 13000)
+    profile["slots"] = 2
     return initial_state(
         matrix_bids(),
         policy,
@@ -336,7 +337,7 @@ raise SystemExit(main())
                 return json.loads(result.stdout) if result.stdout else None
 
             setup = invoke("init", "--policy", policy_path, "--bids", bids_path)
-            self.assertEqual(setup["profile"]["slots"], 2)
+            self.assertEqual(setup["profile"]["slots"], 3)
             self.assertEqual(setup["available_mib"], 13000)
             sampler = subprocess.Popen(
                 command("monitor", "--output", metrics, "--stop-file", stop_file),
@@ -367,9 +368,13 @@ raise SystemExit(main())
                             "SUCCESS",
                         )
 
-                with ThreadPoolExecutor(max_workers=2) as pool:
-                    first, second = pool.map(drain, ("slot-1", "slot-2"))
-                self.assertEqual(len(set(first + second)), 21)
+                with ThreadPoolExecutor(max_workers=3) as pool:
+                    seen = [
+                        bid
+                        for batch in pool.map(drain, ("slot-1", "slot-2", "slot-3"))
+                        for bid in batch
+                    ]
+                self.assertCountEqual(seen, matrix_bids())
             finally:
                 stop_file.touch()
                 try:
@@ -382,7 +387,7 @@ raise SystemExit(main())
             result = invoke("finalize")
             summary = invoke("summarize", "--metrics", metrics)
             self.assertTrue(result["success"])
-            self.assertEqual(result["peak_active"], 2)
+            self.assertEqual(result["peak_active"], 3)
             self.assertEqual(result["counts"]["SUCCESS"], 21)
             self.assertGreaterEqual(summary["samples"], 1)
             self.assertEqual(summary["malformed_samples"], 0)
