@@ -540,6 +540,11 @@ def runBoundedMatrix() {
 pipeline {
     agent any
 
+    parameters {
+        booleanParam(name: 'COMPARE_JENKINS_COMPILE', defaultValue: true,
+            description: 'Also measure the serial compile on this Jenkins agent before running integration tests.')
+    }
+
     options {
         timestamps()
     }
@@ -606,6 +611,27 @@ pipeline {
             post {
                 always {
                     script { finishGithubCheck('license-checker', currentBuild.currentResult) }
+                }
+            }
+        }
+
+        stage('Serial compile on Jenkins') {
+            when { expression { params.COMPARE_JENKINS_COMPILE } }
+            steps {
+                catchError(buildResult: 'FAILURE', stageResult: 'FAILURE', catchInterruptions: false) {
+                    script {
+                        def compileWs = jenkinsJobDir('serial-compile')
+                        syncWorkspaceTo(compileWs)
+                        dir(compileWs) {
+                            sh toolchainPathShell() + '''
+                                set -eu
+                                export TERM=xterm
+                                test -x "$KCONFIG_VENV/bin/python"
+                                ln -sfn "$KCONFIG_VENV" tools/kconfig/.venv
+                                python3 jenkins/measure_compile.py
+                            '''
+                        }
+                    }
                 }
             }
         }

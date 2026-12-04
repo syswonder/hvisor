@@ -22,6 +22,24 @@ The compile check can run on Linux with the toolchain from
 TERM=xterm bash jenkins/compile_platforms.sh
 ```
 
+### Compare serial compilation on the two agents
+
+On this experiment branch, the Actions compile check and the Jenkins
+`Serial compile on Jenkins` stage run `jenkins/measure_compile.py` on the PR
+head. Both start with an empty target directory and build the same 20 BIDs
+one at a time with two Cargo jobs. Each prints a `CI_COMPILE_MEASUREMENT`
+JSON record with the revision, toolchain, elapsed time, minimum sampled
+available memory, swap growth and exit code. Dependency and toolchain setup
+are outside the compile timer and included in the job duration.
+
+The Jenkins build parameter `COMPARE_JENKINS_COMPILE` selects the placement
+to measure. With it disabled, Jenkins goes directly to the five integration
+jobs while Actions compiles. With it enabled (the experiment default),
+Jenkins compiles before integration. Actions still supplies an independent
+measurement on the same source. Compare paired successful runs on the same
+revision and record queue delay, Jenkins executor occupancy and time until
+the relevant checks complete. Include failed runs when reporting reliability.
+
 Jenkins workers take integration BIDs from a workspace-local rolling queue.
 A slot covers preparation, compilation, testing, and archiving because QEMU's
 `make ci-run` can also invoke compilation.
