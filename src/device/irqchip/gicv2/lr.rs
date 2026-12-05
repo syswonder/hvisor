@@ -236,13 +236,13 @@ pub(crate) fn read_pending_sgi_lr_summary() -> PendingSgiLrSummary {
 }
 
 pub(super) fn handle_maintenance_interrupt() {
-    info!("handle_maintenance_interrupt");
+    trace!("handle_maintenance_interrupt");
     handle_sgi_eoi_maintenance();
     flush_current_guest_irqs();
     while let Some((irq_id, is_sgi)) = PENDING_VIRQS.get().unwrap().fetch_irq() {
         let is_injected: bool = inject_irq(irq_id, is_sgi);
         if is_injected {
-            info!("inject pending irq {:#x} in maintenance interrupt", irq_id);
+            trace!("inject pending irq {:#x} in maintenance interrupt", irq_id);
         }
         if !is_injected {
             PENDING_VIRQS.get().unwrap().add_irq(irq_id, is_sgi);
@@ -279,6 +279,8 @@ fn has_pending_maintenance_work() -> bool {
     this_cpu_data().vcpu.irq.has_pending_edges() || PENDING_VIRQS.get().unwrap().has_pending()
 }
 
+// GICH_HCR.UIE fires while at most one LR is valid, so with a single LR it
+// would fire continuously. That case is not handled.
 pub fn change_underflow_maintenance(is_enable: bool) {
     trace!("enable_maintenance_interrupt, is_enable is {}", is_enable);
     let mut hcr = GICH.get().unwrap().get_hcr();

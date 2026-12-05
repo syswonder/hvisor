@@ -32,6 +32,7 @@ pub fn gicv2_handle_irq() {
             }
         } else if irq_id == MAINTENANCE_INTERRUPT as usize {
             handle_maintenance_interrupt();
+            deactivate_irq(irq_id);
         } else {
             deactivate_irq(irq_id);
             inject_irq(irq_id, false);
@@ -52,7 +53,7 @@ pub fn get_pending_irq() -> Option<usize> {
 // deactivate irq: GIC doesn't care CPU ID.
 pub fn deactivate_irq(irq_id: usize) {
     GICC.get().unwrap().set_eoir(irq_id as u32);
-    if irq_id < GICV2_SGIS_NUM {
+    if irq_id < GICV2_SGIS_NUM || irq_id == MAINTENANCE_INTERRUPT as usize {
         GICC.get().unwrap().set_dir(irq_id as u32);
     }
 }
