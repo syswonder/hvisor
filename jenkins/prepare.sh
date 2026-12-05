@@ -119,10 +119,25 @@ if [ -n "${ASTERINAS_KERNEL:-}" ] || [ -f "${ASTERINAS_KERNEL_DEFAULT}" ] ||
         exit 1
     fi
 
-    ZONE1_DISK="${ROOTFS_DIR}/zone1_disk.img"
+    ZONE1_DISK="${VIRTDISK_DIR}/rootfs2.img"
     rm -f "${ZONE1_DISK}"
     truncate -s "${ZONE1_DISK_SIZE_MB}M" "${ZONE1_DISK}"
     mkfs.ext2 -F -b 4096 "${ZONE1_DISK}"
+    chown --reference="${ROOTFS_IMG}" "${ZONE1_DISK}"
+    chmod u+rw "${ZONE1_DISK}"
+fi
+
+if [ "${ARCH}" = "x86_64" ] && [ "${BOARD}" = "qemu" ] && [ ! -f "${VIRTDISK_DIR}/rootfs2.img" ]; then
+    if [ -f "${ROOTFS_DIR}/root/rootfs2.img" ]; then
+        cp "${ROOTFS_DIR}/root/rootfs2.img" "${VIRTDISK_DIR}/rootfs2.img"
+    elif [ -f "${ROOTFS_DIR}/rootfs2.img" ]; then
+        cp "${ROOTFS_DIR}/rootfs2.img" "${VIRTDISK_DIR}/rootfs2.img"
+    else
+        echo "error: supply ${VIRTDISK_DIR}/rootfs2.img or include rootfs2.img in rootfs1" >&2
+        exit 1
+    fi
+    chown --reference="${ROOTFS_IMG}" "${VIRTDISK_DIR}/rootfs2.img"
+    chmod u+rw "${VIRTDISK_DIR}/rootfs2.img"
 fi
 
 if [ "${ARCH}" != "x86_64" ]; then
