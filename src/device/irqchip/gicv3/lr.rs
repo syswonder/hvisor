@@ -20,14 +20,18 @@
 // SGIs/PPIs/SPIs in `Vcpu.irq` (plus `hw_pending`), passthrough LPIs in
 // `pending_msi_pt`. TODO: virtio-pci LPIs still use the per-pCPU
 // `PENDING_VIRQS`; latch them in a per-vCPU `pending_msi_virt` instead.
+use super::gicd::GICD_ICACTIVER;
 use super::gich::{list_regs_num, write_lr, IchLr, ICH_HCR_UIE};
+use super::gicr::{GICR_ICACTIVER, GICR_SGI_BASE};
 use super::lpi::{pt_target_by_pintid, pt_target_by_slot};
 use super::pending::PENDING_VIRQS;
+use super::{gicv3_clear_pending_irqs, host_gicd_base, host_gicr_base};
 use crate::arch::aarch64::sysreg::{read_sysreg, write_sysreg};
 use crate::arch::cpu::this_cpu_id;
 use crate::cpu_data::{this_cpu_data, Vcpu};
 use crate::device::irqchip::{is_lpi, is_ppi, is_sgi, is_spi};
 use bit_field::BitField;
+use core::ptr::write_volatile;
 
 pub const MAINTENANCE_INTERRUPT: u64 = 25;
 
@@ -178,6 +182,38 @@ fn handle_passthrough_lpi(pintid: usize) {
     }
     vcpu.arch.pending_msi_pt.set(slot);
     enable_maintenance_interrupt(true);
+}
+
+/// Clear this pCPU's List registers and `hw_pending`, deactivating their
+/// physical interrupts.
+pub fn discard_local_guest_irqs() {
+    let vcpu = &this_cpu_data().vcpu;
+    let elsr = read_sysreg!(ich_elrsr_el2);
+    for index in 0..list_regs_num() {
+        let lr = IchLr::read(index);
+        if !elsr.get_bit(index) && lr.is_hw() {
+            deactivate_physical_irq(lr.pintid());
+        }
+    }
+    gicv3_clear_pending_irqs();
+    enable_maintenance_interrupt(false);
+    vcpu.arch.hw_pending.take_each(|irq_id| {
+        vcpu.irq.clear(irq_id);
+        deactivate_physical_irq(irq_id);
+    });
+    while PENDING_VIRQS.get().unwrap().fetch_irq().is_some() {}
+}
+
+// Clear the active state through the distributor or this pCPU's redistributor.
+fn deactivate_physical_irq(irq_id: usize) {
+    let reg = if is_ppi(irq_id) {
+        host_gicr_base(this_cpu_id()) + GICR_SGI_BASE + GICR_ICACTIVER
+    } else if is_spi(irq_id) {
+        host_gicd_base() + GICD_ICACTIVER + irq_id / 32 * 4
+    } else {
+        return;
+    };
+    unsafe { write_volatile(reg as *mut u32, 1 << (irq_id % 32)) };
 }
 
 pub fn clear_guest_sgi(target_cpu: usize, irq_id: usize) -> bool {

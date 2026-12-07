@@ -161,6 +161,10 @@ impl GichLr {
         self.0.get_bit(31)
     }
 
+    pub fn pintid(self) -> usize {
+        self.0.get_bits(10..20) as usize
+    }
+
     /// CPUID field: the requesting CPU of a software SGI.
     pub fn source_cpu(self) -> usize {
         self.0.get_bits(10..13) as usize

@@ -128,7 +128,9 @@ pub fn flush_current_guest_irqs() {
 pub mod gicv2;
 #[cfg(all(irq_gicv2, target_arch = "aarch64"))]
 pub use gicv2::{
-    gicd::set_ispender, lr::inject_irq, percpu_init, primary_init_early, primary_init_late,
+    gicd::set_ispender,
+    lr::{discard_local_guest_irqs, inject_irq},
+    percpu_init, primary_init_early, primary_init_late,
     vgic::set_sgi_irq,
 };
 
@@ -136,7 +138,9 @@ pub use gicv2::{
 pub mod gicv3;
 #[cfg(all(irq_gicv3, target_arch = "aarch64"))]
 pub use gicv3::{
-    gicd::set_ispender, lr::inject_irq, percpu_init, primary_init_early, primary_init_late,
+    gicd::set_ispender,
+    lr::{discard_local_guest_irqs, inject_irq},
+    percpu_init, primary_init_early, primary_init_late,
 };
 
 // GIC INTID ranges, shared by GICv2 and GICv3.

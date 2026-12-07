@@ -17,6 +17,7 @@
 // tracking, and the maintenance interrupt.
 use crate::arch::cpu::this_cpu_id;
 use crate::cpu_data::this_cpu_data;
+use crate::device::irqchip::gicv2::gicd::GICD;
 use crate::device::irqchip::gicv2::gich::{
     GicHypervisorInterface, GichLr, GICH, GICV2_GICH_HCR_UIE,
 };
@@ -169,6 +170,35 @@ pub fn inject_irq(irq_id: usize, is_hardware: bool) -> bool {
     vcpu.irq.set(irq_id);
     change_underflow_maintenance(true);
     false
+}
+
+/// Clear this pCPU's List registers and `hw_pending`, deactivating their
+/// physical interrupts.
+pub fn discard_local_guest_irqs() {
+    let gich = GICH.get().unwrap();
+    let empty_lrs = empty_lr_mask(gich);
+    for index in 0..=gich.get_lr_num() as usize {
+        let lr = GichLr::read(index);
+        if !empty_lrs.get_bit(index) && lr.is_hw() {
+            deactivate_physical_irq(lr.pintid());
+        }
+    }
+    gich.clear_all_lr();
+    change_underflow_maintenance(false);
+    let vcpu = &this_cpu_data().vcpu;
+    vcpu.arch.hw_pending.take_each(|irq_id| {
+        vcpu.irq.clear(irq_id);
+        deactivate_physical_irq(irq_id);
+    });
+}
+
+// Clear the active state through the distributor.
+fn deactivate_physical_irq(irq_id: usize) {
+    if is_ppi(irq_id) || is_spi(irq_id) {
+        GICD.get()
+            .unwrap()
+            .set_icactiver(irq_id / 32, 1 << (irq_id % 32));
+    }
 }
 
 pub fn clear_guest_sgi_pending(target_cpu: usize, irq_id: usize) -> bool {
