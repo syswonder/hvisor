@@ -20,10 +20,12 @@ use crate::device::irqchip::gicv2::gicd::gicd_init;
 use crate::device::irqchip::gicv2::gicd::GICD;
 use crate::device::irqchip::gicv2::gich::gich_init;
 use crate::device::irqchip::gicv2::gicv::gicv_init;
-use crate::device::irqchip::gicv2::pending::MAX_CPU_NUM;
 use crate::platform::ROOT_ARCH_ZONE_CONFIG;
 use crate::zone::Zone;
 use spin::Once;
+
+// gicv2 support max 8 cpus
+pub(crate) const MAX_CPU_NUM: usize = 8;
 
 // GIC Distributor Definition.
 pub mod gicd;
@@ -39,9 +41,6 @@ pub mod gic;
 
 // GIC List register management.
 pub mod lr;
-
-// Virtual IRQs waiting for a free List register.
-pub mod pending;
 
 // GIC Hypervisor Interface Definition.
 pub mod gich;
@@ -109,7 +108,6 @@ pub fn primary_init_early() {
             );
         }
     };
-    pending::PENDING_VIRQS.call_once(|| pending::PendingIrqs::new(MAX_CPU_NUM));
 }
 
 pub fn percpu_init() {

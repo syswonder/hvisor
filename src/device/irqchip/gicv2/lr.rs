@@ -18,11 +18,9 @@
 use crate::arch::cpu::this_cpu_id;
 use crate::cpu_data::this_cpu_data;
 use crate::device::irqchip::gicv2::gich::{
-    GicHypervisorInterface, GichLr, GICH, GICV2_GICH_HCR_UIE, GICV2_GICH_LR_HW,
-    GICV2_GICH_LR_PENDING_STATE, GICV2_GICH_LR_PHYSID_SHIFT,
+    GicHypervisorInterface, GichLr, GICH, GICV2_GICH_HCR_UIE,
 };
-use crate::device::irqchip::gicv2::pending::PENDING_VIRQS;
-use crate::device::irqchip::{is_sgi, is_spi, SGIS_NUM};
+use crate::device::irqchip::{is_ppi, is_sgi, is_spi, SGIS_NUM};
 use bit_field::BitField;
 use core::sync::atomic::Ordering;
 
@@ -30,26 +28,30 @@ pub const MAINTENANCE_INTERRUPT: u64 = 25;
 
 pub fn flush_current_guest_irqs() {
     let cpu = this_cpu_data();
-    if cpu.zone.is_none() || cpu.vcpu.state.is_stopped() {
+    if cpu.vcpu.state.is_stopped() || cpu.zone.is_none() {
         return;
     }
-    let state = &cpu.vcpu.irq;
-    crate::device::irqchip::flush_guest_irq_state(
-        state,
-        |irq_id| install_pending_guest_irq(cpu, irq_id),
-        || change_underflow_maintenance(true),
-    );
+    let irq = &cpu.vcpu.irq;
+    if irq.flush_pending_with(|irq_id| install_pending_guest_irq(cpu, irq_id)) {
+        change_underflow_maintenance(true);
+    }
 }
 
 fn install_pending_guest_irq(cpu: &crate::cpu_data::PerCpu, irq_id: usize) -> bool {
-    if is_spi(irq_id) {
-        return try_install_software_spi(irq_id);
+    if is_ppi(irq_id) || is_spi(irq_id) {
+        let hw_pending = &cpu.vcpu.arch.hw_pending;
+        let is_hardware = hw_pending.test_and_clear(irq_id);
+        if try_install_irq(irq_id, is_hardware) {
+            return true;
+        }
+        if is_hardware {
+            hw_pending.set(irq_id);
+        }
+        return false;
     }
     if !is_sgi(irq_id) {
-        // `post_guest_irq()` only accepts SGIs and SPIs for now, so nothing else
-        // should get here. Returning `false` would mean "LR full" and rearm
-        // maintenance forever, so drop it instead. Extend this together with
-        // `post_guest_irq()` when PPIs or LPIs start being posted.
+        // Returning `false` would mean "LR full" and rearm maintenance
+        // forever, so drop it instead.
         warn!("dropping unexpected guest IRQ {}", irq_id);
         return true;
     }
@@ -123,8 +125,8 @@ fn try_install_software_sgi(irq_id: usize, source_cpu: usize) -> SgiInstall {
     SgiInstall::Installed
 }
 
-// Install a software SPI; LRs of the same VirtualID coalesce as for SGIs.
-fn try_install_software_spi(irq_id: usize) -> bool {
+// Install a PPI or SPI; LRs of the same VirtualID coalesce as for SGIs.
+fn try_install_irq(irq_id: usize, is_hardware: bool) -> bool {
     let gich = GICH.get().unwrap();
     let empty_lrs = empty_lr_mask(gich);
     let mut free_lr = None;
@@ -137,8 +139,11 @@ fn try_install_software_spi(irq_id: usize) -> bool {
         if lr.vintid() != irq_id {
             continue;
         }
-        // Active-only LRs become pending; pending ones coalesce.
-        if !lr.is_pending() {
+        if lr.is_hw() != is_hardware {
+            // An INTID is either passthrough or emulated; this is a zone config error.
+            warn!("INTID {} injected as both hardware and software", irq_id);
+        } else if !is_hardware && !lr.is_pending() {
+            // Active-only software LRs become pending; pending ones coalesce.
             lr.set_pending(true);
             lr.write(index);
         }
@@ -147,56 +152,23 @@ fn try_install_software_spi(irq_id: usize) -> bool {
     let Some(index) = free_lr else {
         return false;
     };
-    GichLr::new_pending_spi(irq_id).write(index);
+    GichLr::new_pending(irq_id, is_hardware).write(index);
     true
 }
 
-pub fn inject_irq(irq_id: usize, is_sgi: bool) -> bool {
-    let elrsr: u64 =
-        (GICH.get().unwrap().get_elrsr(1) as u64) << 32 | GICH.get().unwrap().get_elrsr(0) as u64;
-    let lr_num: isize = GICH.get().unwrap().get_lr_num() as isize;
-    let lr_pint_mask: usize = 0x3ff << 10;
-    let mut free_lr: isize = -1;
-    for i in 0..=lr_num {
-        if (1 << i) & elrsr > 0 {
-            free_lr = i;
-            continue;
-        }
-        let lr = GICH.get().unwrap().get_lr(i as usize) as usize;
-        let pint = (lr & lr_pint_mask) >> 10;
-        if pint == irq_id {
-            trace!("virtual irq {} enables again", irq_id);
-            return true;
-        }
+/// Inject an IRQ into this pCPU's List registers; when they are full, latch it
+/// on the vCPU and return `false`. `is_hardware` only marks physical PPIs/SPIs.
+pub fn inject_irq(irq_id: usize, is_hardware: bool) -> bool {
+    if try_install_irq(irq_id, is_hardware) {
+        return true;
     }
-    if free_lr == -1 {
-        warn!("no free lr");
-        for i in 0..=lr_num {
-            let lr = GICH.get().unwrap().get_lr(i as usize) as usize;
-            warn!("lr[{}]: {:#x}", i, lr);
-        }
-        PENDING_VIRQS
-            .get()
-            .unwrap()
-            .add_irq(irq_id, is_sgi)
-            .unwrap();
-        change_underflow_maintenance(true);
-        false
-    } else {
-        /* inject group 0 irq */
-        // config vint bit 0-9
-        let mut val = irq_id;
-        // config pending state bit 28
-        val = val | GICV2_GICH_LR_PENDING_STATE;
-        if !is_sgi {
-            // config pint bit 10-19
-            val = val | (irq_id << GICV2_GICH_LR_PHYSID_SHIFT);
-            // config hw bit 31
-            val = val | GICV2_GICH_LR_HW;
-        }
-        GICH.get().unwrap().set_lr(free_lr as usize, val as u32);
-        true
+    let vcpu = &this_cpu_data().vcpu;
+    if is_hardware {
+        vcpu.arch.hw_pending.set(irq_id);
     }
+    vcpu.irq.set(irq_id);
+    change_underflow_maintenance(true);
+    false
 }
 
 pub fn clear_guest_sgi_pending(target_cpu: usize, irq_id: usize) -> bool {
@@ -275,17 +247,6 @@ pub(super) fn handle_maintenance_interrupt() {
     trace!("handle_maintenance_interrupt");
     handle_sgi_eoi_maintenance();
     flush_current_guest_irqs();
-    while let Some((irq_id, is_sgi)) = PENDING_VIRQS.get().unwrap().fetch_irq() {
-        let is_injected: bool = inject_irq(irq_id, is_sgi);
-        if is_injected {
-            trace!("inject pending irq {:#x} in maintenance interrupt", irq_id);
-        }
-        if !is_injected {
-            PENDING_VIRQS.get().unwrap().add_irq(irq_id, is_sgi);
-            change_underflow_maintenance(true);
-            return;
-        }
-    }
     change_underflow_maintenance(has_pending_maintenance_work());
 }
 
@@ -312,7 +273,7 @@ fn handle_sgi_eoi_maintenance() {
 }
 
 fn has_pending_maintenance_work() -> bool {
-    this_cpu_data().vcpu.irq.has_pending_edges() || PENDING_VIRQS.get().unwrap().has_pending()
+    this_cpu_data().vcpu.irq.has_pending_edges()
 }
 
 // GICH_HCR.UIE fires while at most one LR is valid, so with a single LR it
