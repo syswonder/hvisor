@@ -20,7 +20,7 @@ use super::pending::PENDING_VIRQS;
 use crate::arch::aarch64::sysreg::{read_sysreg, write_sysreg};
 use crate::arch::cpu::this_cpu_id;
 use crate::cpu_data::this_cpu_data;
-use crate::device::irqchip::{is_sgi, is_spi};
+use crate::device::irqchip::{is_lpi, is_sgi, is_spi};
 use bit_field::BitField;
 
 pub const MAINTENANCE_INTERRUPT: u64 = 25;
@@ -124,7 +124,7 @@ pub fn inject_irq(irq_id: usize, is_hardware: bool) -> bool {
         val |= 1 << 60; //group 1
         val |= 1 << 62; //state pending
 
-        if !is_sgi(irq_id) && is_hardware {
+        if !is_sgi(irq_id) && !is_lpi(irq_id) && is_hardware {
             val |= 1 << 61; //map hardware
             val |= (irq_id as u64) << 32; //pINTID
         }
