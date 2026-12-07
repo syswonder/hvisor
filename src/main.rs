@@ -46,6 +46,7 @@ extern crate lazy_static;
 #[macro_use]
 mod logging;
 mod arch;
+mod atomic_bits;
 mod config;
 mod consts;
 mod cpu_data;
