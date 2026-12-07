@@ -20,6 +20,7 @@ pub mod gicd;
 pub mod gich;
 pub mod gicr;
 pub mod gits;
+pub mod lpi;
 pub mod lr;
 pub mod msix_backend;
 pub mod pending;
