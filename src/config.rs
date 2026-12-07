@@ -29,6 +29,10 @@ pub const CONFIG_MAX_MEMORY_REGIONS: usize = 64;
 pub type BitmapWord = u32;
 pub const CONFIG_MAX_INTERRUPTS: usize = 1024;
 pub const CONFIG_INTERRUPTS_BITMAP_BITS_PER_WORD: usize = 32;
+// GICv3 passthrough LPI table size: hvisor hands out physical LPIs
+// 8192..8192 + N to passthrough devices.
+#[cfg(all(target_arch = "aarch64", irq_gicv3))]
+pub const CONFIG_PASSTHROUGH_LPI_SLOTS: usize = 1024;
 
 pub const CONFIG_NAME_MAXLEN: usize = 32;
 pub const CONFIG_MAX_IVC_CONFIGS: usize = 2;

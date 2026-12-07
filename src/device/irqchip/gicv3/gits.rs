@@ -15,13 +15,16 @@
 //
 use core::ptr;
 
+use super::lpi::{slot_to_pintid, PtLpiOwner, PtLpiRegistry};
 use crate::device::irqchip::gicv3::msix_backend::msix_intercept_its;
-// use crate::pci::vpci_dev::virtio_cap::virtio_pci_intercept_its;
+use crate::device::irqchip::LPI_START;
+use crate::pci::vpci_dev::VpciDevType;
 use crate::{
     consts::MAX_ZONE_NUM, cpu_data::this_zone, device::irqchip::gicv3::gicr::enable_one_lpi,
     memory::Frame, pci::pci_struct::Bdf,
 };
 use alloc::{sync::Arc, vec::Vec};
+use bit_field::BitField;
 use spin::{mutex::Mutex, Once, RwLock};
 
 use super::host_gits_base;
@@ -150,6 +153,8 @@ pub struct Cmdq {
     creadr_list: [usize; MAX_ZONE_NUM],
     cwriter_list: [usize; MAX_ZONE_NUM],
     cmdq_page_num: [usize; MAX_ZONE_NUM],
+
+    pt_registry: PtLpiRegistry,
 }
 
 impl Cmdq {
@@ -169,6 +174,7 @@ impl Cmdq {
             creadr_list: [0; MAX_ZONE_NUM],
             cwriter_list: [0; MAX_ZONE_NUM],
             cmdq_page_num: [0; MAX_ZONE_NUM],
+            pt_registry: PtLpiRegistry::new(),
         };
         r.init_real_cbaser();
         r
@@ -180,6 +186,15 @@ impl Cmdq {
         self.creadr_list[zone_id] = 0;
         self.cwriter_list[zone_id] = 0;
         self.cmdq_page_num[zone_id] = 0;
+        // Unmap the zone's passthrough devices in the physical ITS before
+        // their LPI slots can be reused.
+        for pdev in self.pt_registry.unmap_zone(zone_id) {
+            let mut mapd = [0u64; PER_CMD_QWORD];
+            mapd[0] = ITS_CMD_MAPD as u64 | (pdev as u64) << 32;
+            self.write_host_cmd(mapd);
+        }
+        self.run_host_cmds();
+        self.pt_registry.finish_unmap();
     }
 
     fn init_real_cbaser(&self) {
@@ -246,18 +261,24 @@ impl Cmdq {
         self.creadr_list[zone_id] = writer;
     }
 
-    // it's ok to add qemu-args: -info gicv3_gits_cmd_*, remember to remain `enable one lpi`
-    // we need change vicid to icid here
-    fn analyze_cmd(&self, value: [u64; 4]) -> [u64; 4] {
+    // Translate one guest command for the physical ITS; `None` drops it.
+    fn analyze_cmd(&mut self, value: [u64; 4]) -> Option<[u64; 4]> {
         let code = (value[0] & 0xff) as usize;
         let mut new_cmd = value.clone();
         let binding = this_zone();
+        let zone_id = binding.id();
         let zone = binding.read();
         let cpuset_bitmap = zone.cpu_set().bitmap;
 
-        let vicid_to_icid_checked = |vicid: u64| -> u64 {
-            vicid_to_icid(vicid, cpuset_bitmap)
-                .expect("vicid to icid failed, maybe logical_id out of range")
+        let vicid_to_icid_checked = |vicid: u64| -> Option<u64> {
+            let icid = vicid_to_icid(vicid, cpuset_bitmap);
+            if icid.is_none() {
+                warn!(
+                    "zone {}: dropping ITS command {:#x} with bad vICID {}",
+                    zone_id, code, vicid
+                );
+            }
+            icid
         };
         let set_cmd2_icid = |cmd2: &mut u64, icid: u64| {
             *cmd2 &= !0xffffu64;
@@ -272,15 +293,45 @@ impl Cmdq {
         let vfunction = (id_32 & 0x07) as u8;
 
         let vbdf = Bdf::new(domain, vbus, vdevice, vfunction);
-        let bdf = match zone.vpci_bus().get(&vbdf) {
-            Some(vdev) => vdev.read().get_bdf(),
-            None => Bdf {
-                domain,
-                bus: 0,
-                device: 0,
-                function: 0,
-            },
+        let (bdf, is_virtual) = match zone.vpci_bus().get(&vbdf) {
+            Some(vdev) => (
+                vdev.read().get_bdf(),
+                vdev.get_dev_type() != VpciDevType::Physical,
+            ),
+            None => (
+                Bdf {
+                    domain,
+                    bus: 0,
+                    device: 0,
+                    function: 0,
+                },
+                false,
+            ),
         };
+
+        // Commands of software-emulated devices stay off the physical ITS.
+        // FIXME: `msix_intercept_its()` keeps one global mapping; give
+        // virtio-pci a per-zone vITS table instead.
+        let is_device_cmd = matches!(
+            code,
+            ITS_CMD_MAPD
+                | ITS_CMD_MAPTI
+                | ITS_CMD_MAPI
+                | ITS_CMD_MOVI
+                | ITS_CMD_DISCARD
+                | ITS_CMD_INT
+                | ITS_CMD_CLEAR
+                | ITS_CMD_INV
+        );
+        if is_virtual && is_device_cmd {
+            let event = value[1] & 0xffffffff;
+            match code {
+                ITS_CMD_MAPTI => msix_intercept_its(id_32 as _, event, value[1] >> 32),
+                ITS_CMD_MAPI => msix_intercept_its(id_32 as _, event, event),
+                _ => {}
+            }
+            return None;
+        }
 
         let phys_id_32 = ((bdf.domain as u32) << 16)
             | ((bdf.bus as u32) << 8)
@@ -291,15 +342,21 @@ impl Cmdq {
         // CLEAR DISCARD INT INV MAPD MAPI MAPTI MOVI
         let cmd0_tmp = (value[0] & 0xffffffff) | ((phys_id_32 as u64) << 32);
 
+        let pt_owner = |event: u64| PtLpiOwner {
+            zone_id,
+            vdev_id: id_32,
+            event_id: event as u32,
+        };
+
         match code {
             ITS_CMD_MAPI => {
                 new_cmd[0] = cmd0_tmp;
 
                 let event = value[1] & 0xffffffff;
                 let vicid = value[2] & 0xffff;
-                let icid = vicid_to_icid_checked(vicid);
+                let icid = vicid_to_icid_checked(vicid)?;
                 set_cmd2_icid(&mut new_cmd[2], icid);
-                enable_one_lpi((event - 8192) as _);
+                self.map_passthrough_lpi(&mut new_cmd, pt_owner(event), event, vicid)?;
                 debug!(
                     "MAPI cmd, for vbdf {:#x}:{:#x}:{:#x}:{:#x} -> {:#x}:{:#x}:{:#x}:{:#x}, event = intid = {:#x} -> vicid {:#x} (icid {:#x})",
                     domain, vbus, vdevice, vfunction,
@@ -313,16 +370,26 @@ impl Cmdq {
                 new_cmd[0] = cmd0_tmp;
 
                 let itt_base = value[2] & 0x000fffffffffff00; // the lowest 8 bits are zeros
-                let phys_itt_base = unsafe {
-                    this_zone()
-                        .read()
-                        .gpm()
-                        .page_table_query(itt_base as _)
-                        .unwrap()
-                        .0
+                let Ok((phys_itt_base, ..)) =
+                    (unsafe { zone.gpm().page_table_query(itt_base as _) })
+                else {
+                    warn!(
+                        "zone {}: dropping MAPD with unmapped ITT {:#x}",
+                        zone_id, itt_base
+                    );
+                    return None;
                 };
                 new_cmd[2] &= !0x000fffffffffff00u64;
                 new_cmd[2] |= phys_itt_base as u64;
+                if zone.vpci_bus().get(&vbdf).is_some() {
+                    let valid = value[2].get_bit(63);
+                    let event_id_bits = value[1].get_bits(0..5) as u32 + 1;
+                    self.pt_registry.map_device(
+                        zone_id,
+                        id_32,
+                        valid.then_some((phys_id_32, event_id_bits)),
+                    );
+                }
                 debug!(
                     "MAPD cmd, set ITT: {:#x} to vbdf {:#x}:{:#x}:{:#x}:{:#x} -> {:#x}:{:#x}:{:#x}:{:#x}",
                     phys_itt_base,
@@ -332,18 +399,12 @@ impl Cmdq {
             }
             ITS_CMD_MAPTI => {
                 new_cmd[0] = cmd0_tmp;
-                let id = (value[0] & 0xffffffff00000000) >> 32;
                 let event = value[1] & 0xffffffff;
                 let intid = value[1] >> 32;
                 let vicid = value[2] & 0xffff;
-                let icid = vicid_to_icid_checked(vicid);
+                let icid = vicid_to_icid_checked(vicid)?;
                 set_cmd2_icid(&mut new_cmd[2], icid);
-                enable_one_lpi((intid - 8192) as _);
-                // Virtio PCI notice
-                // unsafe {
-                //     virtio_pci_intercept_its(id as usize, event as usize, intid as usize);
-                // }
-                msix_intercept_its(id, event, intid);
+                self.map_passthrough_lpi(&mut new_cmd, pt_owner(event), intid, vicid)?;
                 debug!(
                     "MAPTI cmd, for vbdf {:#x}:{:#x}:{:#x}:{:#x} -> {:#x}:{:#x}:{:#x}:{:#x}, event {:#x} -> vicid {:#x} (icid {:#x}) + intid {:#x}",
                     domain, vbus, vdevice, vfunction,
@@ -356,7 +417,7 @@ impl Cmdq {
             }
             ITS_CMD_MAPC => {
                 let vicid = value[2] & 0xffff;
-                let icid = vicid_to_icid_checked(vicid);
+                let icid = vicid_to_icid_checked(vicid)?;
                 set_cmd2_icid(&mut new_cmd[2], icid);
                 let rd_base = (value[2] >> 16) & 0x7ffffffff;
                 debug!(
@@ -373,6 +434,10 @@ impl Cmdq {
             }
             ITS_CMD_DISCARD => {
                 new_cmd[0] = cmd0_tmp;
+                let event = (value[1] & 0xffffffff) as u32;
+                if let Some(slot) = self.pt_registry.find(zone_id, id_32, event) {
+                    self.pt_registry.unmap(slot);
+                }
                 debug!("DISCARD cmd");
             }
             ITS_CMD_INT => {
@@ -390,8 +455,12 @@ impl Cmdq {
                 new_cmd[0] = cmd0_tmp;
 
                 let vicid = value[2] & 0xffff;
-                let icid = vicid_to_icid_checked(vicid);
+                let icid = vicid_to_icid_checked(vicid)?;
                 set_cmd2_icid(&mut new_cmd[2], icid);
+                let event = (value[1] & 0xffffffff) as u32;
+                if let Some(slot) = self.pt_registry.find(zone_id, id_32, event) {
+                    self.pt_registry.set_vicid(slot, vicid as usize);
+                }
                 debug!(
                     "MOVI, for vbdf {:#x}:{:#x}:{:#x}:{:#x} -> {:#x}:{:#x}:{:#x}:{:#x}, new vicid({}) -> icid({})",
                     domain, vbus, vdevice, vfunction,
@@ -405,7 +474,36 @@ impl Cmdq {
             }
         }
 
-        new_cmd
+        Some(new_cmd)
+    }
+
+    // Map one EventID of a passthrough device to a hvisor-allocated physical
+    // LPI and rewrite the command as a MAPTI to that LPI. `None` drops it.
+    fn map_passthrough_lpi(
+        &mut self,
+        cmd: &mut [u64; 4],
+        owner: PtLpiOwner,
+        vintid: u64,
+        vicid: u64,
+    ) -> Option<()> {
+        let vintid = vintid as usize;
+        if vintid < LPI_START {
+            warn!(
+                "zone {}: dropping mapping to non-LPI INTID {:#x}",
+                owner.zone_id, vintid
+            );
+            return None;
+        }
+        let Some(slot) = self.pt_registry.map(owner, vintid, vicid as usize) else {
+            warn!("zone {}: dropping mapping of {:#x}", owner.zone_id, vintid);
+            return None;
+        };
+        let pintid = slot_to_pintid(slot);
+        cmd[0] = (cmd[0] & !0xff) | ITS_CMD_MAPTI as u64;
+        cmd[1] = owner.event_id as u64 | (pintid as u64) << 32;
+        enable_one_lpi(pintid);
+        debug!("vINTID {:#x} -> pINTID {:#x}", vintid, pintid);
+        Some(())
     }
 
     fn insert_cmd(&mut self, zone_id: usize, writer: usize) {
@@ -427,26 +525,34 @@ impl Cmdq {
         debug!("cmd size: {:#x}, cmd num: {:#x}", cmd_size, cmd_num);
 
         let mut vm_cmdq_addr = zone_addr + origin_readr;
-        let mut real_cmdq_addr = self.phy_addr + self.readr;
-
         for _cmd_id in 0..cmd_num {
-            unsafe {
-                let v = ptr::read_volatile(vm_cmdq_addr as *mut [u64; PER_CMD_QWORD]);
-                let new_cmd = self.analyze_cmd(v.clone());
-
-                for i in 0..PER_CMD_QWORD {
-                    ptr::write_volatile(real_cmdq_addr as *mut u64, new_cmd[i] as u64);
-                    real_cmdq_addr += 8;
-                }
+            let v = unsafe { ptr::read_volatile(vm_cmdq_addr as *mut [u64; PER_CMD_QWORD]) };
+            if let Some(new_cmd) = self.analyze_cmd(v) {
+                self.write_host_cmd(new_cmd);
             }
             vm_cmdq_addr += PER_CMD_BYTES;
             vm_cmdq_addr = ring_ptr_update(vm_cmdq_addr - zone_addr, vm_page_num) + zone_addr;
-            real_cmdq_addr =
-                ring_ptr_update(real_cmdq_addr - self.phy_addr, CMDQ_PAGES_NUM) + self.phy_addr;
         }
+        self.run_host_cmds();
+        self.pt_registry.finish_unmap();
+        self.update_creadr(zone_id, writer);
+    }
 
-        self.writer += cmd_size;
-        self.writer = ring_ptr_update(self.writer, CMDQ_PAGES_NUM); // ring buffer ptr
+    // Queue one command; `run_host_cmds()` submits it.
+    fn write_host_cmd(&mut self, cmd: [u64; PER_CMD_QWORD]) {
+        let addr = self.phy_addr + self.writer;
+        for (i, qword) in cmd.iter().enumerate() {
+            unsafe { ptr::write_volatile((addr + i * 8) as *mut u64, *qword) };
+        }
+        self.writer = ring_ptr_update(self.writer + PER_CMD_BYTES, CMDQ_PAGES_NUM);
+    }
+
+    // Submit the queued commands and wait until the physical ITS has executed
+    // them.
+    fn run_host_cmds(&mut self) {
+        if self.readr == self.writer {
+            return;
+        }
         let cwriter = host_gits_base() + GITS_CWRITER;
         let readr = host_gits_base() + GITS_CREADR;
         unsafe {
@@ -459,11 +565,9 @@ impl Cmdq {
                         self.readr, self.writer
                     );
                     break;
-                } else {
                 }
             }
         }
-        self.update_creadr(zone_id, writer);
     }
 }
 
