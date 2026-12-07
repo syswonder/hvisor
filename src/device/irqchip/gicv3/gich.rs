@@ -24,10 +24,14 @@ pub const ICH_HCR_UIE: u64 = 1 << 1;
 pub struct IchLr(pub u64);
 
 impl IchLr {
-    pub fn new_pending(vintid: usize) -> Self {
+    pub fn new_pending(vintid: usize, is_hardware: bool) -> Self {
         let mut lr = Self(0);
         lr.0.set_bits(0..32, vintid as u64);
         lr.0.set_bit(60, true);
+        if is_hardware {
+            lr.0.set_bits(32..45, vintid as u64); // pINTID
+            lr.0.set_bit(61, true); // HW
+        }
         lr.set_pending(true);
         lr
     }
@@ -42,6 +46,10 @@ impl IchLr {
 
     pub fn vintid(self) -> usize {
         self.0.get_bits(0..32) as usize
+    }
+
+    pub fn is_hw(self) -> bool {
+        self.0.get_bit(61)
     }
 
     pub fn is_pending(self) -> bool {

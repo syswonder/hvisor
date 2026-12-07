@@ -126,6 +126,7 @@ pub fn flush_current_guest_irqs() {
 }
 
 /// Run the controller-independent pending claim/retry flow.
+#[cfg(not(irq_gicv3))]
 pub fn flush_guest_irq_state(
     state: &GuestCpuIrqState,
     install: impl FnMut(usize) -> bool,
@@ -161,6 +162,11 @@ pub(crate) const SPI_RANGE: core::ops::Range<usize> = 32..1020;
 #[cfg(target_arch = "aarch64")]
 pub(crate) fn is_sgi(intid: usize) -> bool {
     SGI_RANGE.contains(&intid)
+}
+
+#[cfg(all(target_arch = "aarch64", irq_gicv3))]
+pub(crate) fn is_ppi(intid: usize) -> bool {
+    (SGI_RANGE.end..SPI_RANGE.start).contains(&intid)
 }
 
 #[cfg(target_arch = "aarch64")]

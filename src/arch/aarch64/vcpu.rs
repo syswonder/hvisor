@@ -13,6 +13,12 @@
 //
 // Authors:
 //
+#[cfg(irq_gicv3)]
+use crate::atomic_bits::AtomicBits;
+#[cfg(irq_gicv3)]
+use crate::cpu_data::GUEST_IRQ_WORDS;
+#[cfg(irq_gicv3)]
+use crate::device::irqchip::gicv3::lpi::PT_LPI_WORDS;
 #[cfg(irq_gicv2)]
 use crate::device::irqchip::{gicv2::pending::MAX_CPU_NUM, is_sgi, SGIS_NUM};
 #[cfg(irq_gicv2)]
@@ -28,6 +34,12 @@ pub const GUEST_LINES: &[usize] = &[];
 pub struct ArchVcpu {
     #[cfg(irq_gicv2)]
     pub sgi_source: [AtomicU8; SGIS_NUM],
+    /// Physical PPIs/SPIs among the `Vcpu.irq` bits; flush installs them as HW LRs.
+    #[cfg(irq_gicv3)]
+    pub hw_pending: AtomicBits<GUEST_IRQ_WORDS>,
+    /// Passthrough LPIs waiting for a List register; bit N is LPI table slot N.
+    #[cfg(irq_gicv3)]
+    pub pending_msi_pt: AtomicBits<PT_LPI_WORDS>,
 }
 
 impl ArchVcpu {
@@ -35,6 +47,10 @@ impl ArchVcpu {
         Self {
             #[cfg(irq_gicv2)]
             sgi_source: [const { AtomicU8::new(0) }; SGIS_NUM],
+            #[cfg(irq_gicv3)]
+            hw_pending: AtomicBits::new(),
+            #[cfg(irq_gicv3)]
+            pending_msi_pt: AtomicBits::new(),
         }
     }
 
@@ -59,6 +75,8 @@ impl ArchVcpu {
         for source in &self.sgi_source {
             source.store(0, Ordering::Release);
         }
+        #[cfg(irq_gicv3)]
+        self.pending_msi_pt.clear_all();
     }
 }
 
