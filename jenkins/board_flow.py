@@ -6,6 +6,7 @@ from __future__ import annotations
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import time
 import uuid
@@ -42,6 +43,34 @@ def logs_dir(cfg: dict[str, Any]) -> Path:
     path = Path(cfg["workspace"]) / "logs"
     path.mkdir(parents=True, exist_ok=True)
     return path
+
+
+def deploy_board_boot_files(cfg: dict[str, Any]) -> None:
+    """Install the files U-Boot will request while the caller holds the board lease."""
+    workspace = Path(cfg["workspace"])
+    artifacts = {
+        "hvisor.bin": workspace / ".tftp-staging/hvisor.bin",
+        "Image": workspace / cfg["zone0_image"],
+    }
+    for dtb in cfg["zone0_dtbs"]:
+        source = workspace / dtb
+        artifacts[source.name] = source
+    for source in artifacts.values():
+        if not source.is_file() or source.stat().st_size == 0:
+            raise FileNotFoundError(f"missing TFTP payload: {source}")
+
+    destination = Path(cfg["tftp_dir"])
+    print(f"[board] Deploy TFTP artifacts to {destination}", flush=True)
+    destination.mkdir(parents=True, exist_ok=True)
+    for entry in destination.iterdir():
+        if entry.is_file() and not entry.is_symlink():
+            entry.unlink()
+    for name, source in artifacts.items():
+        target = destination / name
+        # Exclusive creation also prevents overwriting a preexisting symlink.
+        with source.open("rb") as src, target.open("xb") as dst:
+            shutil.copyfileobj(src, dst)
+        target.chmod(0o644)
 
 
 def release_logs_ownership(cfg: dict[str, Any]) -> None:

@@ -1,10 +1,11 @@
 # Compile checks and integration tests
 
-The GitHub Actions **Compile** job runs the 20 distinct hvisor build targets
-listed in `compile-bids.txt`. It builds them sequentially in one workspace,
-retains the per-architecture target cache for the duration of the job, and
-reports every failed BID together. The runner discards the workspace after the
-job. Build-only targets report through **Compile**.
+GitHub Actions runs **Compile** alongside Jenkins integration on PR updates.
+It applies each defconfig in `compile-bids.txt` and runs `cargo check`
+sequentially in one workspace with two Cargo jobs. It reuses the
+per-architecture target cache and reports all failed BIDs together. Linking,
+DTB generation and packaging take place in the integration jobs that need the
+resulting files.
 
 Jenkins runs the linter, license checker, and integration jobs for the BIDs
 with a `tests` entry in `ci.yaml`. Each integration job builds in its own
@@ -15,8 +16,7 @@ integration tests. Adding an integration variant requires its effective
 `resource_policy.json` priority entries within the enabled tests.
 
 The compile check can run on Linux with the toolchain from
-`rust-toolchain.toml`, Cargo binutils, GNU x86 binutils for the bootloader,
-`dtc`, `mkimage` (from `u-boot-tools`), and Python venv support.
+`rust-toolchain.toml`, Make, a host C toolchain and Python venv support.
 
 ```bash
 TERM=xterm bash jenkins/compile_platforms.sh
@@ -28,7 +28,8 @@ A slot covers preparation, compilation, testing, and archiving because QEMU's
 
 ```mermaid
 flowchart TD
-    PR[PR trigger / approved build] --> SC[Checkout exact revision]
+    PR[PR trigger / approved build] --> COMPILE[GitHub Actions serial compile checks]
+    PR --> SC[Jenkins checkout]
     SC --> LIN[Linter]
     LIN --> LIC[License checker]
     LIC --> RES[Read resources and choose profile]
@@ -40,9 +41,11 @@ flowchart TD
     BUILD --> TOOL[Build in-tree hvisor-tool and driver]
     TOOL --> MODE{Test mode}
     MODE -->|QEMU| QEMU[Prepare rootfs and run ci_runner]
-    MODE -->|Board| BOARD[TFTP, U-Boot, Zone0, network and Zone1]
+    MODE -->|Board| LEASE[Acquire board resources]
+    LEASE --> BOARD[TFTP, U-Boot, Zone0, network and Zone1]
     QEMU --> LOG[Archive cell result]
-    BOARD --> LOG
+    BOARD --> OFF[Close serial, power off and release resources]
+    OFF --> LOG
     BUILD -. Failure .-> LOG
     TOOL -. Failure .-> LOG
     LOG --> CHECK[Publish independent BID check and release slot]
@@ -52,10 +55,24 @@ flowchart TD
     SLOT -. Resource timeout .-> RESULTS
     WATCH[Foreground resource monitor] -. Observations .-> SLOT
     WATCH -. Metrics .-> RESULTS
-    RESULTS --> SUCCESS{All original checks passed?}
-    SUCCESS -->|Yes| PASS[CI SUCCESS]
-    SUCCESS -->|No| FAIL[CI FAILURE / ABORTED]
+    RESULTS --> SUCCESS{All Jenkins checks passed?}
+    SUCCESS -->|Yes| PASS[Jenkins success]
+    SUCCESS -->|No| FAIL[Jenkins failure / aborted]
 ```
+
+## Board resources
+
+The board runner takes host-wide file locks under `/run/lock/hvisor-ci`
+before writing TFTP files, opening the console or using the relay. The lease
+covers the board identity, resolved console device, relay channel and shared
+deploy directories through serial close and power-off. The per-pulse relay
+lock still serializes port I/O across different channels.
+
+Workers claim their integration slot first. They acquire lease resources in
+sorted order with a shared five-minute wait limit. Lease holders do not
+claim slots or other board leases. SIGTERM and SIGINT unwind the board
+runner and release acquired locks. File locks also close when their process
+exits. Concurrent jobs on the same host must use the same lease directory.
 
 ## QEMU GICv3 images
 

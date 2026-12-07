@@ -22,14 +22,13 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install build dependencies
+      - name: Install check dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends device-tree-compiler python3-venv u-boot-tools
+          sudo apt-get install -y --no-install-recommends build-essential python3-venv
           rustup show
-          cargo install cargo-binutils --version 0.4.0 --locked
 
-      - name: Compile CI platforms
+      - name: Check CI platforms
         env:
           TERM: xterm
         run: bash jenkins/compile_platforms.sh

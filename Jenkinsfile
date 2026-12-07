@@ -256,46 +256,13 @@ def prepareMatrixTest() {
                 sh "${prepareScript}"
         """
     } else if (mode == 'board') {
-        def tftpDir = (testsCfg.tftp_dir ?: env.TFTP_DIR).toString()
-        def zone0Dtbs = testsCfg.zone0_dtbs ?: []
-        if (testsCfg.zone0_dtb) {
-            zone0Dtbs = [testsCfg.zone0_dtb]
-        }
-        def zone0Image = (testsCfg.zone0_image ?: "${kdir}/arch/arm64/boot/Image").toString()
-        echo "Deploy TFTP artifacts [BID=${env.BID}, TFTP_DIR=${tftpDir}]"
+        echo "Stage hvisor.bin in the cell workspace [BID=${env.BID}]"
         sh """
             export TERM=\${TERM:-xterm}
             ${toolchainPathShell()}
             tftp_staging="\$(pwd)/.tftp-staging"
-            rm -rf "\${tftp_staging}"
             make cp ARCH=${arch} BOARD=${board} MODE=release TFTP_DIR="\${tftp_staging}"
-            test -f "\${tftp_staging}/hvisor.bin"
-            sudo mkdir -p "${tftpDir}"
-            sudo find "${tftpDir}" -mindepth 1 -maxdepth 1 -type f -delete
-            sudo cp "\${tftp_staging}/hvisor.bin" "${tftpDir}/"
-            test -f "${tftpDir}/hvisor.bin" || {
-                echo "error: hvisor.bin missing in ${tftpDir}" >&2
-                exit 1
-            }
-        """
-        zone0Dtbs.each { dtb ->
-            sh """
-                test -f "${dtb}"
-                sudo cp "${dtb}" "${tftpDir}/"
-            """
-        }
-        sh """
-            test -f "${zone0Image}" || {
-                echo "error: zone0 kernel Image not found: ${zone0Image}" >&2
-                exit 1
-            }
-            sudo cp "${zone0Image}" "${tftpDir}/Image"
-            test -f "${tftpDir}/Image" || {
-                echo "error: Image missing in ${tftpDir}" >&2
-                exit 1
-            }
-            sudo chmod -R a+rX "${tftpDir}"
-            ls -la "${tftpDir}"
+            test -s "\${tftp_staging}/hvisor.bin"
         """
     } else {
         error("jenkins/ci.yaml BID=${env.BID}: unsupported tests.mode='${mode}'")
@@ -310,7 +277,7 @@ def runMatrixTests() {
         sh """
             export TERM=\${TERM:-xterm}
             sudo -E python3 jenkins/ci_runner.py \
-                --bid "${env.BID}"
+                --bid "${env.BID}" --deploy-tftp
         """
     } else {
         sh """
