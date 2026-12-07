@@ -73,7 +73,7 @@ guest started by zone0) to:
 ### What is trusted by design
 
 - **zone0 (root Linux) is trusted.** It manages zones through
-  [hvisor-tool](https://github.com/syswonder/hvisor-tool), runs the virtio
+  [hvisor-tool](./hvisor-tool), runs the virtio
   backends, and owns the platform configuration. A malicious or compromised
   zone0 can already destroy or reconfigure all zones, so attacks originating
   from zone0 are not considered security vulnerabilities. Defects reachable
