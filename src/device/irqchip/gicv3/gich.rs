@@ -52,6 +52,10 @@ impl IchLr {
         self.0.get_bit(61)
     }
 
+    pub fn pintid(self) -> usize {
+        self.0.get_bits(32..45) as usize
+    }
+
     pub fn is_pending(self) -> bool {
         self.0.get_bit(62)
     }

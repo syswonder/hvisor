@@ -66,6 +66,8 @@ impl ArchVcpu {
         true
     }
 
+    // Not `hw_pending`: `discard_local_guest_irqs()` must deactivate its
+    // physical IRQs on the vCPU's own pCPU.
     pub fn clear_irq_state(&self) {
         #[cfg(irq_gicv2)]
         for source in &self.sgi_source {
