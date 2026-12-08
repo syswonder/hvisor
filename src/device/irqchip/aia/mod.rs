@@ -114,7 +114,7 @@ pub fn vaplic_pulse(_irq_post: &IrqPostGuard, zone_id: usize, irq: usize) -> boo
     let Some(target) = VAPLIC_MAP
         .lock()
         .get(&zone_id)
-        .map(|vaplic| vaplic.vaplic_get_target(irq))
+        .and_then(|vaplic| vaplic.vaplic_get_target(irq))
     else {
         return false;
     };
