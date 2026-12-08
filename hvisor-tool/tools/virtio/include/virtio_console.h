@@ -26,7 +26,8 @@ typedef struct virtio_console_dev {
     ConsoleConfig config;
     int master_fd;
     int slave_keepalive_fd;
-    int rx_ready;
+    pthread_mutex_t rx_lock;
+    bool rx_ready;
     struct hvisor_event *event;
 } ConsoleDev;
 
