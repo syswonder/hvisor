@@ -36,8 +36,8 @@ prepare_sources() {
     make ARCH=x86_64 olddefconfig
     make modules_prepare
     cd ..
-    if [ ! -f "${HVISOR_TOOL_DIR}/cJSON/cJSON.c" ]; then
-        git -C "${WORKSPACE_ROOT}" submodule update --init --recursive hvisor-tool/cJSON || return 1
+    if [ ! -f "${HVISOR_TOOL_DIR}/common/third_party/cJSON/cJSON.c" ]; then
+        git -C "${WORKSPACE_ROOT}" submodule update --init --recursive hvisor-tool/common/third_party/cJSON || return 1
     fi
 }
 
@@ -57,8 +57,8 @@ deploy_artifacts() {
     local dest_dir="${ROOTFS_DIR}"
     local test_dest="${dest_dir}/test"
     # Copy main components
-    sudo cp -v "${HVISOR_TOOL_DIR}/tools/hvisor" "${dest_dir}/"
-    sudo cp -v "${HVISOR_TOOL_DIR}/driver/hvisor.ko" "${dest_dir}/"
+    sudo cp -v "${HVISOR_TOOL_DIR}/linux/tool/hvisor" "${dest_dir}/"
+    sudo cp -v "${HVISOR_TOOL_DIR}/linux/driver/hvisor.ko" "${dest_dir}/"
     # Copy configurations
     sudo cp -v "${CONFIG_DIR}/zone1_linux.json" "${dest_dir}/zone1_linux.json"
     sudo cp -v "${CONFIG_DIR}/virtio_cfg.json" "${dest_dir}/virtio_cfg.json"

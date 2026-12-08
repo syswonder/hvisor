@@ -29,8 +29,8 @@ mount_rootfs() {
 prepare_sources() {
     echo "=== Preparing sources ==="
     git clone https://github.com/CHonghaohao/linux_v6.10-rc1.git || return 1
-    if [ ! -f "${HVISOR_TOOL_DIR}/cJSON/cJSON.c" ]; then
-        git -C "${WORKSPACE_ROOT}" submodule update --init --recursive hvisor-tool/cJSON || return 1
+    if [ ! -f "${HVISOR_TOOL_DIR}/common/third_party/cJSON/cJSON.c" ]; then
+        git -C "${WORKSPACE_ROOT}" submodule update --init --recursive hvisor-tool/common/third_party/cJSON || return 1
     fi
 }
 
@@ -50,8 +50,8 @@ deploy_artifacts() {
     local dest_dir="${ROOTFS_DIR}/home/riscv64"
     local test_dest="${dest_dir}/test"
     # Copy main components
-    sudo cp -v "${HVISOR_TOOL_DIR}/tools/hvisor" "${dest_dir}/"
-    sudo cp -v "${HVISOR_TOOL_DIR}/driver/hvisor.ko" "${dest_dir}/"
+    sudo cp -v "${HVISOR_TOOL_DIR}/linux/tool/hvisor" "${dest_dir}/"
+    sudo cp -v "${HVISOR_TOOL_DIR}/linux/driver/hvisor.ko" "${dest_dir}/"
     # Device Tree & Configurations
     sudo cp -v "${DTS_DIR}/zone1-linux.dtb" "${dest_dir}/zone1-linux.dtb"
     sudo cp -v "${CONFIG_DIR}/virtio-backend.json" "${dest_dir}/virtio-backend.json"
