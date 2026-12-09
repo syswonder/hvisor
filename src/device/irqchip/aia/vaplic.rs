@@ -83,10 +83,13 @@ impl VirtualAPLIC {
         inner.vaplic_get_hw(intr_id)
     }
 
-    /// Get one interrupt as hardware interrupt.
-    pub fn vaplic_get_target(&self, intr_id: usize) -> u32 {
+    /// Get one interrupt's target, or `None` if `intr_id` is not a valid source.
+    pub fn vaplic_get_target(&self, intr_id: usize) -> Option<u32> {
+        if !self.is_valid_irq(intr_id) {
+            return None;
+        }
         let inner = self.inner.lock();
-        inner.vaplic_get_target(intr_id)
+        Some(inner.vaplic_get_target(intr_id))
     }
 
     /// vAPLIC emul access.
@@ -98,7 +101,7 @@ impl VirtualAPLIC {
         is_write: bool,
     ) -> u32 {
         if size != 4 || offset & 0x3 != 0 {
-            panic!("vaplic_emul_access: only allowed word accesses");
+            error!("vaplic_emul_access: only allowed word accesses");
             return 0;
         }
 
@@ -140,6 +143,10 @@ impl VirtualAPLIC {
             // Source configuration
             0x0004..=0x0FFC => {
                 let irq_id = (offset - 0x0004) / 4 + 1; // Begin from irq_id 1.
+                if !self.is_valid_irq(irq_id) {
+                    error!("vAPLIC sourcecfg: invalid interrupt ID: {}", irq_id);
+                    return 0;
+                }
                 let mut inner = self.inner.lock();
                 if is_write {
                     if ((value >> 10) & 0x1 == 0x1) {
@@ -174,7 +181,7 @@ impl VirtualAPLIC {
                     }
                 } else {
                     info!("Read vAPLIC sourcecfg for IRQ {}", irq_id);
-                    return inner.vaplic_get_sourcecfg((offset - 0x0004) / 4) as _;
+                    return inner.vaplic_get_sourcecfg(irq_id) as _;
                 }
             }
             // msiaddrcfg
@@ -217,6 +224,10 @@ impl VirtualAPLIC {
                 let irq_id = value as u32;
                 let mut inner = self.inner.lock();
                 if is_write {
+                    if !self.is_valid_irq(irq_id as usize) {
+                        error!("vAPLIC setienum: invalid interrupt ID: {}", irq_id);
+                        return 0;
+                    }
                     if inner.hw[irq_id as usize] {
                         host_aplic().set_setienum(irq_id);
                         debug!("vAPLIC setienum for IRQ {} --> host APLIC", irq_id);
@@ -256,6 +267,10 @@ impl VirtualAPLIC {
                 let irq_id = value as u32;
                 let mut inner = self.inner.lock();
                 if is_write {
+                    if !self.is_valid_irq(irq_id as usize) {
+                        error!("vAPLIC clrienum: invalid interrupt ID: {}", irq_id);
+                        return 0;
+                    }
                     if inner.hw[irq_id as usize] {
                         host_aplic().set_clrienum(irq_id);
                         debug!("vAPLIC clrienum for IRQ {} --> host APLIC", irq_id);
@@ -272,6 +287,10 @@ impl VirtualAPLIC {
                 let irq_id = value as u32;
                 let mut inner = self.inner.lock();
                 if is_write {
+                    if !self.is_valid_irq(irq_id as usize) {
+                        error!("vAPLIC setipnum_le: invalid interrupt ID: {}", irq_id);
+                        return 0;
+                    }
                     if inner.hw[irq_id as usize] {
                         host_aplic().set_setipnum_le(irq_id);
                         inner.vaplic_set_pending(irq_id as usize, true);
@@ -293,18 +312,13 @@ impl VirtualAPLIC {
             // Target configuration
             0x3004..=0x3FFC => {
                 let irq_id = (offset - 0x3004) / 4 + 1;
+                if !self.is_valid_irq(irq_id) {
+                    error!("vAPLIC target: invalid interrupt ID: {}", irq_id);
+                    return 0;
+                }
                 let mut inner = self.inner.lock();
                 if is_write {
                     let hart_id = (value >> 18) & 0x3fff;
-                    let phys_hart_id = hart_id
-                        + this_cpu_data()
-                            .zone
-                            .as_ref()
-                            .unwrap()
-                            .read()
-                            .cpu_set()
-                            .first_cpu()
-                            .unwrap();
                     let guest_id = (value >> 12) & 0x3f;
                     let eiid = value & 0x7ff;
                     if inner.hw[irq_id] {
@@ -312,6 +326,14 @@ impl VirtualAPLIC {
                             error!("hvisor's vAPLIC only supports MSI-mode");
                             return 0;
                         }
+                        let cpu_set = this_cpu_data().zone.as_ref().unwrap().cpu_set();
+                        let Some(phys_hart_id) = vhart_to_phart(&cpu_set, hart_id) else {
+                            error!(
+                                "vAPLIC target for IRQ {}: hart {} is outside the zone",
+                                irq_id, hart_id
+                            );
+                            return 0;
+                        };
                         host_aplic().set_target_msi(
                             irq_id as u32,
                             phys_hart_id as u32,
@@ -332,12 +354,19 @@ impl VirtualAPLIC {
                     return inner.vaplic_get_target(irq_id) as _;
                 }
             }
-            _ => panic!(
-                "Invalid vAPLIC access at offset: {:#x}, size: {:#x}",
-                offset, size
-            ),
+            _ => {
+                error!(
+                    "Invalid vAPLIC access at offset: {:#x}, size: {:#x}",
+                    offset, size
+                );
+            }
         }
         return 0;
+    }
+
+    // Source 0 does not exist; the per-source arrays hold `max_interrupts + 1` entries.
+    fn is_valid_irq(&self, irq_id: usize) -> bool {
+        irq_id != 0 && irq_id <= self.max_interrupts
     }
 }
 
