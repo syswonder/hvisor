@@ -5,16 +5,6 @@
 spawn make ARCH=aarch64 LOG=info BOARD=qemu-gicv3 run
 
 expect {
-    -re "(1 bootflow, 1 valid).*=>" {
-        send "bootm 0x40400000 - 0x40000000\r"
-   }
-   timeout {
-        exit 1
-   }
-}
-
-
-expect {
     -re {job control turned off.*#} {
         send "bash\r"
     }
