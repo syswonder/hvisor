@@ -1,6 +1,6 @@
 <p align = "center">
 <br><br>
-<img src="https://www.syswonder.org/_media/hvisor-logo.svg">
+<img src="./.github/assets/hvisor-logo.svg" alt="hvisor logo">
 <br><br>
 <!-- <img src="https://img.shields.io/badge/hvisor-orange" /> -->
 <a href="https://github.com/syswonder/hvisor/actions/workflows/ci.yml"><img src="https://github.com/syswonder/hvisor/actions/workflows/ci.yml/badge.svg?branch=dev" alt="CI" style="max-width: 100%;"></a>
