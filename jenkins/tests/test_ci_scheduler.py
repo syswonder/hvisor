@@ -20,13 +20,14 @@ from ci_scheduler import (
     order_bids,
     stop_dispatch,
 )
+from discover_platforms import discover
 
 JENKINS_DIR = Path(__file__).resolve().parents[1]
 
 
 def matrix_bids():
-    # Exercise the rolling queue with the original full workload.
-    compile_bids = (JENKINS_DIR / "compile-bids.txt").read_text().splitlines()
+    # Exercise the rolling queue with the full compile workload and its integration variant.
+    compile_bids = [item["bid"] for item in discover()]
     return [*compile_bids, "x86_64/qemu_asterinas"]
 
 
@@ -64,10 +65,15 @@ class QueueTests(unittest.TestCase):
         while (item := claim_next(state, "slot-1", 13000, 9))["status"] == "run":
             complete_bid(state, "slot-1", item["bid"], "SUCCESS", 10)
         report = finalize_state(state)
-        self.assertEqual(report["total"], 21)
+        self.assertEqual(report["total"], len(matrix_bids()))
         self.assertEqual(
             report["counts"],
-            {"SUCCESS": 20, "FAILURE": 1, "ABORTED": 0, "NOT_BUILT": 0},
+            {
+                "SUCCESS": len(matrix_bids()) - 1,
+                "FAILURE": 1,
+                "ABORTED": 0,
+                "NOT_BUILT": 0,
+            },
         )
         self.assertFalse(report["success"])
         self.assertEqual(report["unfinished_bids"], [])
@@ -91,7 +97,7 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(claim_next(state, "slot-1", 13000, 311)["status"], "stopped")
         report = finalize_state(state)
         self.assertFalse(report["success"])
-        self.assertEqual(report["counts"]["NOT_BUILT"], 20)
+        self.assertEqual(report["counts"]["NOT_BUILT"], len(matrix_bids()) - 1)
         self.assertIn("CI_RESOURCE_PRESSURE", report["stop_reason"])
 
     def test_abort_finalizes_active_and_pending_without_replay(self):
@@ -109,8 +115,8 @@ class QueueTests(unittest.TestCase):
         stop_dispatch(state, "monitor failed")
         report = finalize_state(state)
         self.assertEqual(report["results"][b]["result"], "ABORTED")
-        self.assertEqual(report["counts"]["NOT_BUILT"], 19)
-        self.assertEqual(len(report["unfinished_bids"]), 20)
+        self.assertEqual(report["counts"]["NOT_BUILT"], len(matrix_bids()) - 2)
+        self.assertEqual(len(report["unfinished_bids"]), len(matrix_bids()) - 1)
         self.assertEqual(finalize_state(state), report)
 
     def test_bid_validation(self):
@@ -133,7 +139,7 @@ class QueueTests(unittest.TestCase):
             },
         )
         self.assertEqual(claim["status"], "stopped")
-        self.assertEqual(len(state["pending"]), 21)
+        self.assertCountEqual(state["pending"], matrix_bids())
 
 
 class StateStoreTests(unittest.TestCase):
@@ -170,7 +176,7 @@ print(json.dumps(result))
                 self.assertEqual(len(state["active"]), 2)
                 self.assertEqual(state["peak_active"], 2)
 
-    def test_all_21_execute_once_with_concurrent_workers(self):
+    def test_all_bids_execute_once_with_concurrent_workers(self):
         with tempfile.TemporaryDirectory() as tmp:
             store = StateStore(Path(tmp) / "state.json")
             store.create(make_state())
@@ -192,13 +198,13 @@ print(json.dumps(result))
 
             with ThreadPoolExecutor(max_workers=2) as pool:
                 first, second = pool.map(drain, ("slot-1", "slot-2"))
-            self.assertEqual(len(first + second), 21)
-            self.assertEqual(len(set(first + second)), 21)
+            expected = matrix_bids()
+            self.assertCountEqual(first + second, expected)
             with store.transaction() as state:
                 report = finalize_state(state)
             self.assertTrue(report["success"])
             self.assertEqual(report["peak_active"], 2)
-            self.assertEqual(report["counts"]["SUCCESS"], 21)
+            self.assertEqual(report["counts"]["SUCCESS"], len(expected))
 
     def test_monitor_records_and_stops_dispatch_on_incident(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -293,7 +299,8 @@ print(json.dumps(result))
             stop_file = directory / "monitor.stop"
             metrics = directory / "metrics.jsonl"
             policy_path.write_text(json.dumps(policy))
-            bids_path.write_text(json.dumps(matrix_bids()))
+            bids = matrix_bids()
+            bids_path.write_text(json.dumps(bids))
             (directory / "meminfo").write_text(
                 f"MemTotal: {15360 * 1024} kB\nMemAvailable: {13000 * 1024} kB\n",
                 encoding="utf-8",
@@ -374,7 +381,7 @@ raise SystemExit(main())
                         for batch in pool.map(drain, ("slot-1", "slot-2", "slot-3"))
                         for bid in batch
                     ]
-                self.assertCountEqual(seen, matrix_bids())
+                self.assertCountEqual(seen, bids)
             finally:
                 stop_file.touch()
                 try:
@@ -388,7 +395,7 @@ raise SystemExit(main())
             summary = invoke("summarize", "--metrics", metrics)
             self.assertTrue(result["success"])
             self.assertEqual(result["peak_active"], 3)
-            self.assertEqual(result["counts"]["SUCCESS"], 21)
+            self.assertEqual(result["counts"]["SUCCESS"], len(bids))
             self.assertGreaterEqual(summary["samples"], 1)
             self.assertEqual(summary["malformed_samples"], 0)
 

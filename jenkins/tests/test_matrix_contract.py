@@ -1,35 +1,14 @@
 import re
+import tempfile
 import unittest
 from pathlib import Path
 
 from ci_resources import load_policy
 from ci_scheduler import order_bids
+from discover_platforms import discover
 
 
 ROOT = Path(__file__).resolve().parents[2]
-# The original 21 checks covered 20 compile targets and one QEMU test variant.
-EXPECTED_COMPILE_BIDS = [
-    "aarch64/imx8mp",
-    "aarch64/jeston-orin",
-    "aarch64/ok6254-c",
-    "aarch64/phytium-pi",
-    "aarch64/qemu-gicv2",
-    "aarch64/qemu-gicv3",
-    "aarch64/rk3568",
-    "aarch64/rk3588",
-    "aarch64/sysoul_x3300",
-    "aarch64/zcu102",
-    "loongarch64/ls3a5000",
-    "loongarch64/ls3a6000",
-    "riscv64/hifive-premier-p550",
-    "riscv64/megrez",
-    "riscv64/qemu-aia",
-    "riscv64/qemu-plic",
-    "riscv64/ur-dp1000",
-    "x86_64/ecx-2300f-peg",
-    "x86_64/nuc14mnk",
-    "x86_64/qemu",
-]
 EXPECTED_TESTS = {
     "aarch64/phytium-pi",
     "aarch64/qemu-gicv3",
@@ -40,16 +19,26 @@ EXPECTED_TESTS = {
 
 
 class MatrixContractTests(unittest.TestCase):
-    def test_original_compile_targets_and_integration_variants(self):
+    def test_discover_targets_from_defconfigs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            platform_dir = Path(tmp)
+            for bid in ("riscv64/new-board", "aarch64/another-board"):
+                kconfig = platform_dir / bid / "kconfig"
+                kconfig.mkdir(parents=True)
+                (kconfig / "defconfig").touch()
+            (platform_dir / "aarch64/placeholder").mkdir()
+            self.assertEqual(
+                [item["bid"] for item in discover(platform_dir)],
+                ["aarch64/another-board", "riscv64/new-board"],
+            )
+
+    def test_integration_variants_map_to_discovered_compile_targets(self):
         text = (ROOT / "Jenkinsfile").read_text()
-        bids = (ROOT / "jenkins/compile-bids.txt").read_text().splitlines()
-        self.assertEqual(bids, EXPECTED_COMPILE_BIDS)
-        for bid in bids:
-            self.assertTrue((ROOT / "platform" / bid / "kconfig/defconfig").is_file())
+        bids = {item["bid"] for item in discover()}
         ci_config = (ROOT / "jenkins/ci.yaml").read_text()
         test_bids = set(re.findall(r"^  - bid: (\S+)\s*$", ci_config, re.M))
         self.assertEqual(test_bids, EXPECTED_TESTS)
-        self.assertEqual(test_bids - set(bids), {"x86_64/qemu_asterinas"})
+        self.assertEqual(test_bids - bids, {"x86_64/qemu_asterinas"})
         self.assertRegex(
             ci_config, r"(?m)^  - bid: x86_64/qemu_asterinas\n    platform_board: qemu$"
         )

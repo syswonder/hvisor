@@ -1,8 +1,8 @@
 # Compile checks and integration tests
 
 GitHub Actions runs **Compile** alongside Jenkins integration on PR updates.
-It applies each defconfig in `compile-bids.txt` and runs `cargo check`
-sequentially in one workspace with two Cargo jobs. It reuses the
+It discovers each `platform/<arch>/<board>/kconfig/defconfig` and runs
+`cargo check` sequentially in one workspace with two Cargo jobs. It reuses the
 per-architecture target cache and reports all failed BIDs together. Linking,
 DTB generation and packaging take place in the integration jobs that need the
 resulting files.
@@ -11,9 +11,15 @@ Jenkins runs the linter, license checker, and integration jobs for the BIDs
 with a `tests` entry in `ci.yaml`. Each integration job builds in its own
 workspace and publishes its existing BID check and logs. The Asterinas test
 variant uses the same hvisor compile target as `x86_64/qemu` and runs its own
-integration tests. Adding an integration variant requires its effective
-`arch/board` target to be present in `compile-bids.txt`. Keep
+integration tests. Adding an integration variant requires a defconfig for
+its effective `arch/board` target. Keep
 `resource_policy.json` priority entries within the enabled tests.
+
+A QEMU test can select its image preparation with `tests.prepare_method` in
+`ci.yaml`. The default `mount` uses `prepare.sh` to populate the mounted
+image. The `debugfs` method uses `prepare_ext4.sh` to update and verify a
+copy of the ext4 image without mounting it. Both methods use the platform and
+kernel directory configured for the test.
 
 The compile check can run on Linux with the toolchain from
 `rust-toolchain.toml`, Make, a host C toolchain and Python venv support.
@@ -170,7 +176,7 @@ are available; existing PR #451 OOM evidence is separate.
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=jenkins python3 -m unittest discover -s jenkins/tests -v
 ```
 
-These tests exercise real lock contention, rolling refill, all 21 BIDs,
+These tests exercise real lock contention, rolling refill, platform discovery,
 check inventory, memory hysteresis and timeout, failure/abort, resource
 observation and reviewed profile selection. The CLI lifecycle test feeds a
 fixed Linux memory sample on any host that supports `flock`. Board and QEMU

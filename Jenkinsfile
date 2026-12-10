@@ -233,12 +233,17 @@ def prepareMatrixTest() {
     }
 
     if (mode == 'qemu') {
-        boolean gicv3 = arch == 'aarch64' && board == 'qemu-gicv3'
-        String prepareScript = gicv3 ? 'jenkins/prepare_qemu_gicv3.sh' : 'jenkins/prepare.sh'
-        String prepareEnv = gicv3 ? 'env' : 'sudo -E env'
+        String prepareMethod = (testsCfg.prepare_method ?: 'mount').toString().trim()
+        def preparation = [
+            mount: [command: 'sudo -E env', script: 'jenkins/prepare.sh'],
+            debugfs: [command: 'env', script: 'jenkins/prepare_ext4.sh'],
+        ][prepareMethod]
+        if (preparation == null) {
+            error("jenkins/ci.yaml BID=${env.BID}: unsupported tests.prepare_method='${prepareMethod}'")
+        }
         def externalFile = "${env.TEST_IMG_BASE}/${arch}/${artifactDir}"
         def configure = "./platform/${arch}/${board}/"
-        echo "Prepare rootfs [BID=${env.BID}]"
+        echo "Prepare rootfs [BID=${env.BID}, method=${prepareMethod}]"
         sh """
             cp -r ${externalFile}/* ${configure}
             if [ "${artifactDir}" != "${board}" ]; then
@@ -247,13 +252,13 @@ def prepareMatrixTest() {
                 cp "${env.TEST_IMG_BASE}/${arch}/${board}/image/kernel/vmlinux.bin" "${configure}/image/kernel/vmlinux.bin"
                 cp "${env.TEST_IMG_BASE}/${arch}/${board}/image/virtdisk/rootfs1.img" "${configure}/image/virtdisk/rootfs1.img"
             fi
-            ${prepareEnv} \\
+            ${preparation.command} \\
                 ARCH="${arch}" \\
                 BOARD="${board}" \\
                 KDIR="${kdir}" \\
                 WORKSPACE_ROOT="\$(pwd)" \\
                 HVISOR_TOOL_PATH="${env.HVISOR_TOOL_PATH}" \\
-                sh "${prepareScript}"
+                sh "${preparation.script}"
         """
     } else if (mode == 'board') {
         echo "Stage hvisor.bin in the cell workspace [BID=${env.BID}]"
@@ -409,7 +414,10 @@ def runMatrixWorker(String worker, String stateFile, Map setup) {
 }
 
 def runBoundedMatrix() {
-    def compileBids = readFile('jenkins/compile-bids.txt').readLines()
+    def compileBids = sh(
+        returnStdout: true,
+        script: 'python3 jenkins/discover_platforms.py --format lines',
+    ).readLines()
     def bids = []
     for (def entry : loadCiYaml().bids) {
         if (entry?.tests != null) {
@@ -417,7 +425,7 @@ def runBoundedMatrix() {
             def arch = parseBid(bid).arch
             def board = platformBoard(bid, entry.platform_board?.toString() ?: '')
             if (!compileBids.contains("${arch}/${board}".toString())) {
-                error("jenkins/ci.yaml BID ${bid} maps to ${arch}/${board}, missing from compile-bids.txt")
+                error("jenkins/ci.yaml BID ${bid} maps to ${arch}/${board}, missing platform defconfig")
             }
             bids.add(bid)
         }
