@@ -167,16 +167,14 @@ def zone0_start(cfg: dict[str, Any], term: Terminal | None) -> int:
         with build_terminal(cfg) as qemu_term:
             bid = cfg["bid"]
             if bid == "aarch64/qemu-gicv3":
-                _ = read_and_print_until_quiet(
-                    qemu_term,
-                    quiet_seconds=3.0,
-                    max_duration=10.0,
-                )
                 uboot = str(cfg.get("uboot_cmd", "")).strip()
                 if uboot:
+                    _ = read_and_print_until_quiet(
+                        qemu_term,
+                        quiet_seconds=3.0,
+                        max_duration=10.0,
+                    )
                     qemu_term.send(uboot)
-                else:
-                    qemu_term.send("bootm 0x40400000 - 0x40000000")
             if bid in ("x86_64/qemu", "x86_64/qemu_asterinas"):
                 time.sleep(10.0)
             _ = read_and_print_until_quiet(
