@@ -337,19 +337,19 @@ def runMatrixTests() {
     def mode = (bidCfg.tests?.mode ?: '').toString().trim()
     echo "Run tests via ci_runner [BID=${env.BID}, mode=${mode}]"
     if (mode == 'board') {
-        sh """
+        return sh(returnStatus: true, script: """
             export TERM=\${TERM:-xterm}
             sudo -E python3 jenkins/ci_runner.py \
                 --bid "${env.BID}"
-        """
+        """)
     } else {
-        sh """
+        return sh(returnStatus: true, script: """
             export TERM=\${TERM:-xterm}
             ${toolchainPathShell()}
             ${qemuPathShell()}
             python3 jenkins/ci_runner.py \
                 --bid "${env.BID}"
-        """
+        """)
     }
 }
 
@@ -377,8 +377,21 @@ def runMatrixCell(String bid, Map profile) {
                     stage("${bid} / Prepare test") {
                         prepareMatrixTest()
                     }
+                    int testStatus = 0
                     stage("${bid} / Run test cases") {
-                        runMatrixTests()
+                        testStatus = runMatrixTests()
+                    }
+                    stage("${bid} / Check console log") {
+                        int logStatus = sh(
+                            returnStatus: true,
+                            script: "python3 jenkins/check_log_severity.py --bid '${bid}'",
+                        )
+                        if (logStatus != 0) {
+                            error("Console log check failed [BID=${bid}, tests=${testStatus}, console=${logStatus}]")
+                        }
+                    }
+                    if (testStatus != 0) {
+                        error("Integration tests failed [BID=${bid}, exit=${testStatus}]")
                     }
                 }
             }

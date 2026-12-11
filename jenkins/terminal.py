@@ -8,10 +8,13 @@ import queue
 import re
 import select
 import socket
+import sys
 import threading
 import time
 import uuid
 from abc import ABC, abstractmethod
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -19,9 +22,6 @@ import serial
 
 
 MARKER_ID_LEN = 4
-HV_M_MARKER_RE = re.compile(
-    rf"__HV_M_(?P<run_id>[a-f0-9]{{{MARKER_ID_LEN}}}):(?P<rc>\d+)"
-)
 
 
 def new_marker_id() -> str:
@@ -76,7 +76,11 @@ class QemuSocketBackend(TerminalBackend):
             return
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         sock.settimeout(self.connect_timeout)
-        sock.connect(self.path)
+        try:
+            sock.connect(self.path)
+        except OSError:
+            sock.close()
+            raise
         sock.setblocking(False)
         self._sock = sock
 
@@ -176,6 +180,7 @@ class LogCollector:
         self._thread: threading.Thread | None = None
         self._console_queue: queue.SimpleQueue[str | None] = queue.SimpleQueue()
         self._console_thread: threading.Thread | None = None
+        self._write_error: OSError | None = None
 
     def start(self) -> None:
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -207,6 +212,8 @@ class LogCollector:
             if self._console_thread is not None:
                 self._console_thread.join(timeout=5.0)
                 self._console_thread = None
+        if self._write_error is not None:
+            raise self._write_error
 
     def offset(self) -> int:
         with self._lock:
@@ -226,8 +233,8 @@ class LogCollector:
         try:
             with self.log_path.open("a", encoding=self.encoding) as fh:
                 fh.write(chunk)
-        except OSError:
-            pass
+        except OSError as exc:
+            self._write_error = exc
         if emit_console and self.console:
             self._console_queue.put(chunk)
 
@@ -315,9 +322,11 @@ class Terminal:
     def close(self) -> None:
         if not self._opened:
             return
-        self._collector.stop()
-        self.backend.close()
-        self._opened = False
+        try:
+            self._collector.stop()
+        finally:
+            self.backend.close()
+            self._opened = False
 
     def __enter__(self) -> "Terminal":
         self.open()
@@ -355,20 +364,11 @@ class Terminal:
 
         deadline = time.monotonic() + timeout
         next_wake = time.monotonic() + wake_interval if wake_interval else None
-        marker_needle = rf"__HV_M_{run_id}:\d+"
+        marker_needle = re.compile(rf"__HV_M_{run_id}:(\d+)\r*\n")
         while time.monotonic() < deadline:
             chunk = self._collector.tail_since(offset)
-            if re.search(marker_needle, chunk):
-                matches = [
-                    m
-                    for m in HV_M_MARKER_RE.finditer(chunk)
-                    if m.group("run_id") == run_id
-                ]
-                if matches:
-                    match = matches[-1]
-                    rc = int(match.group("rc"))
-                    output = chunk[: match.start()]
-                    return rc, output
+            if match := marker_needle.search(chunk):
+                return int(match.group(1)), chunk[: match.start()]
             if next_wake is not None and time.monotonic() >= next_wake:
                 self.send("")
                 next_wake = time.monotonic() + wake_interval
@@ -379,6 +379,49 @@ class Terminal:
             f"timed out waiting for run result (case={case}, run_id={run_id}): {command}",
             partial_output=partial,
         )
+
+    def pts_paths(self) -> set[str]:
+        _, output = self.run("zone1-console", "ls -1 /dev/pts/[0-9]*", timeout=15)
+        return set(re.findall(r"/dev/pts/[0-9]+\b", output))
+
+    def wait_for_new_pty(self, previous: set[str], *, timeout: float) -> str:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            new_paths = self.pts_paths() - previous
+            if len(new_paths) == 1:
+                return new_paths.pop()
+            if len(new_paths) > 1:
+                raise TerminalCommandError(
+                    f"expected one new Zone 1 console, found {sorted(new_paths)}"
+                )
+            time.sleep(1)
+        raise TerminalTimeoutError("timed out waiting for a new Zone 1 PTY")
+
+    @contextmanager
+    def zone1_console(self, pts: str, *, char_delay: float = 0) -> Iterator[None]:
+        """Forward the Zone 0 terminal to its Zone 1 PTY until explicitly detached."""
+        token = uuid.uuid4().hex[:12]
+        offset = self.offset()
+        self.send(f"sh ./check_serial.sh --relay {pts} {token} {char_delay:g}")
+        if not self.wait_pattern(
+            rf"__HV_PTY_READY_{token}\r*\n", timeout=15, from_offset=offset
+        ):
+            raise TerminalTimeoutError(f"could not attach the Zone 1 console at {pts}")
+        try:
+            yield
+        finally:
+            failure = sys.exc_info()[1]
+            try:
+                offset = self.offset()
+                self.send(f"__HV_PTY_STOP_{token}")
+                if not self.wait_pattern(
+                    rf"__HV_PTY_CLOSED_{token}\r*\n", timeout=15, from_offset=offset
+                ):
+                    raise TerminalTimeoutError("could not return from Zone 1 to Zone 0")
+            except OSError as exc:
+                if failure is None:
+                    raise
+                print(f"[zone1] console detach failed: {exc}", flush=True)
 
     def wait_pattern(
         self,

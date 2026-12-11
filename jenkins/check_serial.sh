@@ -1,8 +1,53 @@
 #!/bin/sh
 # Non-interactive virtio-console check for inner zone (/dev/pts/x).
 # Usage: check_serial.sh <pts_dev> <log_file> [timeout_sec] [command...]
+# Relay: check_serial.sh --relay <pts_dev> <token> [character_delay]
 
 set -eu
+export LC_ALL=C
+
+if [ "${1:-}" = "--relay" ]; then
+    pts_dev=${2:?pts device required}
+    token=${3:?relay token required}
+    delay=${4:-0}
+    exec 3<>"$pts_dev"
+    inner_settings=$(stty -g <&3)
+    outer_settings=$(stty -g)
+    reader=
+
+    cleanup() {
+        if [ -n "$reader" ]; then
+            kill "$reader" 2>/dev/null || true
+            wait "$reader" 2>/dev/null || true
+        fi
+        stty "$inner_settings" <&3 2>/dev/null || true
+        stty "$outer_settings" 2>/dev/null || true
+        printf '\n__HV_PTY_CLOSED_%s\n' "$token"
+    }
+    trap cleanup EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    stty raw -echo <&3
+    stty -echo
+    printf '\n__HV_PTY_READY_%s\n' "$token"
+    cat <&3 &
+    reader=$!
+    while IFS= read -r line; do
+        [ "$line" = "__HV_PTY_STOP_$token" ] && exit 0
+        if [ "$delay" = 0 ]; then
+            printf '%s\n' "$line" >&3
+        else
+            while [ -n "$line" ]; do
+                rest=${line#?}
+                printf '%s' "${line%"$rest"}" >&3
+                line=$rest
+                sleep "$delay"
+            done
+            printf '\n' >&3
+        fi
+    done
+    exit 0
+fi
 
 pts_dev=${1:?pts device required}
 log_file=${2:?log file required}
@@ -32,7 +77,7 @@ while [ "$(date +%s)" -lt "$deadline" ]; do
     if has_console_ready; then
         break
     fi
-    sleep 0.2
+    sleep 1
 done
 
 if ! has_console_ready; then

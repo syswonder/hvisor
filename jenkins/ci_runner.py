@@ -4,9 +4,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import os
-import re
 import shlex
-import socket
 import signal
 import subprocess
 import time
@@ -23,8 +21,9 @@ from board_flow import (
     get_board_terminal,
     logs_dir,
     release_logs_ownership,
+    zone1_session,
 )
-from ci_config import get_bid_entry, load_ci, parse_bid
+from ci_config import bid_log_name, get_bid_entry, load_ci, parse_bid
 from terminal import Terminal, TerminalCommandError, TerminalTimeoutError
 
 
@@ -35,20 +34,15 @@ def platform_board(board: str, configured: str = "") -> str:
     return configured.strip() or board
 
 
-def wait_qemu_socket(path: str, timeout: float = 30.0) -> None:
+def open_qemu_terminal(term: Terminal, timeout: float = 30.0) -> None:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        if Path(path).exists():
-            try:
-                sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-                sock.settimeout(0.5)
-                sock.connect(path)
-                sock.close()
-                return
-            except OSError:
-                pass
-        time.sleep(0.2)
-    raise SystemExit(f"qemu socket not ready: {path}")
+        try:
+            term.open()
+            return
+        except (FileNotFoundError, ConnectionRefusedError):
+            time.sleep(0.2)
+    raise TerminalTimeoutError("QEMU console socket did not become available")
 
 
 def terminate_managed_process(cfg: dict[str, Any]) -> None:
@@ -98,22 +92,6 @@ def run_and_print_quiet(
     return output, rc
 
 
-def run_and_print_quiet_raw(
-    term: Terminal,
-    command: str,
-    quiet_seconds: float = 1.0,
-    max_duration: float = 30.0,
-) -> str:
-    output = term.send_until_quiet(
-        command,
-        quiet_seconds=quiet_seconds,
-        max_duration=max_duration,
-    )
-    if output:
-        print(output, end="", flush=True)
-    return output
-
-
 def read_and_print_until_quiet(
     term: Terminal,
     quiet_seconds: float = 3.0,
@@ -123,17 +101,6 @@ def read_and_print_until_quiet(
         quiet_seconds=quiet_seconds,
         max_duration=max_duration,
     )
-    if output:
-        print(output, end="", flush=True)
-    return output
-
-
-def run_and_print_send_only(
-    term: Terminal,
-    command: str,
-    read_duration: float = 0.5,
-) -> str:
-    output = term.send_and_drain(command, read_duration=read_duration)
     if output:
         print(output, end="", flush=True)
     return output
@@ -159,40 +126,25 @@ def zone0_start(cfg: dict[str, Any], term: Terminal | None) -> int:
         ]
         env = os.environ.copy()
         env["BID"] = ""
+        env["CI_QEMU_SERIAL_WAIT"] = "on"
         proc = subprocess.Popen(
             cmd, cwd=cfg["workspace"], start_new_session=True, env=env
         )
         cfg["_managed_proc"] = proc
-        wait_qemu_socket(cfg["socket_path"], timeout=30.0)
-        with build_terminal(cfg) as qemu_term:
-            bid = cfg["bid"]
-            if bid == "aarch64/qemu-gicv3":
-                _ = read_and_print_until_quiet(
-                    qemu_term,
-                    quiet_seconds=3.0,
-                    max_duration=10.0,
-                )
-                uboot = str(cfg.get("uboot_cmd", "")).strip()
-                if uboot:
-                    qemu_term.send(uboot)
-                else:
-                    qemu_term.send("bootm 0x40400000 - 0x40000000")
-            if bid in ("x86_64/qemu", "x86_64/qemu_asterinas"):
-                time.sleep(10.0)
-            _ = read_and_print_until_quiet(
-                qemu_term,
-                quiet_seconds=5,
-                max_duration=180.0,
-            )
-        return 0
-    if cfg["mode"] == "board":
-        log_path = logs_dir(cfg) / "zone0_console.log"
-        log_path.write_text("", encoding="utf-8")
-        board_term = build_terminal(cfg, log_path)
+        qemu_term = build_terminal(cfg)
+        open_qemu_terminal(qemu_term)
+        cfg["_qemu_term"] = qemu_term
+        if cfg["uboot_cmd"]:
+            read_and_print_until_quiet(qemu_term, quiet_seconds=3.0, max_duration=10.0)
+            qemu_term.send(cfg["uboot_cmd"])
+        if cfg["arch"] == "x86_64":
+            time.sleep(10.0)
+        read_and_print_until_quiet(qemu_term, quiet_seconds=5.0, max_duration=180.0)
+    elif cfg["mode"] == "board":
+        board_term = build_terminal(cfg)
         board_term.open()
         cfg["_board_term"] = board_term
         boot_board_zone0_with_retry(cfg, board_term)
-        return 0
     return 0
 
 
@@ -218,14 +170,13 @@ def network_and_trans(cfg: dict[str, Any], term: Terminal | None) -> int:
 
 def zone1_start(cfg: dict[str, Any], term: Terminal | None) -> int:
     print("————————————————\ncase: zone1_start\n————————————————\n", flush=True)
-    if cfg["mode"] == "board":
-        if term is None:
-            raise SystemExit("terminal backend is required")
-        return board_zone1_start(cfg, term)
     if term is None:
         raise SystemExit("terminal backend is required")
-    _, _ = run_and_print_quiet(term, "cd /root", quiet_seconds=1.0, max_duration=15.0)
-    _, _ = run_and_print_quiet(
+    if cfg["mode"] == "board":
+        return board_zone1_start(cfg, term)
+    run_and_print_quiet(term, "cd /root", max_duration=15.0)
+    previous = term.pts_paths()
+    run_and_print_quiet(
         term,
         "./boot_zone1.sh",
         quiet_seconds=15,
@@ -233,30 +184,12 @@ def zone1_start(cfg: dict[str, Any], term: Terminal | None) -> int:
         check_exit=False,
     )
     zone_list_out, _ = run_and_print_quiet(
-        term,
-        "./hvisor zone list",
-        quiet_seconds=1.0,
-        max_duration=15.0,
-        check_exit=False,
+        term, "./hvisor zone list", max_duration=15.0, check_exit=False
     )
-    zone_list_shows_running(zone_list_out, str(cfg.get("zone1_name", "linux2")))
-    if cfg["arch"] != "x86_64":
-        _ = run_and_print_quiet_raw(
-            term, "script /dev/null", quiet_seconds=1.0, max_duration=15.0
-        )
-    pts_output, _ = run_and_print_quiet(
-        term, "ls -1 /dev/pts/[0-9]*", quiet_seconds=1.0, max_duration=15.0
-    )
-    pts_numbers = sorted(
-        int(match) for match in re.findall(r"/dev/pts/(\d+)", pts_output)
-    )
-    if not pts_numbers:
-        raise TerminalCommandError(
-            "failed to find numeric pts from 'ls -1 /dev/pts/[0-9]*'"
-        )
-    max_pts = pts_numbers[-1]
-    _ = run_and_print_send_only(term, f"screen /dev/pts/{max_pts}", read_duration=20.0)
-    _ = run_and_print_send_only(term, "\n", read_duration=2.0)
+    zone_list_shows_running(zone_list_out, cfg["zone1_name"])
+    pts = term.wait_for_new_pty(previous, timeout=cfg["zone1_boot_timeout"])
+    with zone1_session(cfg, term, pts):
+        pass
     print("zone1_started successfully", flush=True)
     return 0
 
@@ -301,74 +234,31 @@ def x86_qemu_zone1_regression(cfg: dict[str, Any], term: Terminal | None) -> int
         return output
 
     checked_run("cd /root")
-    before_pts = set(re.findall(r"/dev/pts/\d+", checked_run("ls -1 /dev/pts/[0-9]*")))
+    before_pts = term.pts_paths()
     pts = ""
     for iteration in range(1, iterations + 1):
         print(f"[x86 zone1] iteration {iteration}/{iterations}", flush=True)
         offset = term.offset()
-        attached = False
         try:
             if iteration == 1:
                 checked_run("./boot_zone1.sh", timeout=120.0)
-                after_pts = set(
-                    re.findall(r"/dev/pts/\d+", checked_run("ls -1 /dev/pts/[0-9]*"))
-                )
-                new_pts = after_pts - before_pts
-                if len(new_pts) != 1:
-                    raise TerminalCommandError(
-                        f"expected one new zone1 console, got {sorted(new_pts)}"
-                    )
-                pts = new_pts.pop()
+                pts = term.wait_for_new_pty(before_pts, timeout=boot_timeout)
             else:
                 checked_run("./hvisor zone start zone1_linux.json", timeout=30.0)
 
             _, listing = term.run("zone_list", "./hvisor zone list", timeout=15.0)
-            zone_list_shows_running(listing, str(cfg.get("zone1_name", "linux2")))
-
-            # Use Ctrl-T for screen so QEMU's Ctrl-A escape cannot swallow
-            # detach. Keep an offset from before attaching to retain the prompt.
-            prompt_offset = term.offset()
-            term.send(f"screen -S hvisor-ci-zone1 -e '^Tt' {pts}")
-            attached = True
-            term.send("")
-            if not term.wait_pattern(
-                r"(?m)root@(?!zone0:)[^\r\n]*[#$][ \t]*$",
-                timeout=boot_timeout,
-                from_offset=prompt_offset,
-            ):
-                raise TerminalTimeoutError("zone1 did not reach a root shell")
-
-            # A prompt alone is insufficient: require a fresh command status
-            # marker, then require disk I/O to finish with the expected hash.
-            checked_run(
-                'test "$(uname -m)" = x86_64 && test ! -e /dev/hvisor',
-                timeout=boot_timeout,
-            )
-            checked_run("sh -c " + shlex.quote(io_script), timeout=io_timeout)
-            detach_offset = term.offset()
-            term.backend.write(b"\x14d")
-            if not term.wait_pattern(
-                r"(?m)root@zone0:[^\r\n]*[#$][ \t]*$",
-                timeout=15.0,
-                from_offset=detach_offset,
-            ):
-                raise TerminalTimeoutError(
-                    "failed to return to zone0 after screen detach"
+            zone_list_shows_running(listing, cfg["zone1_name"])
+            with zone1_session(cfg, term, pts):
+                checked_run(
+                    'test "$(uname -m)" = x86_64 && test ! -e /dev/hvisor',
+                    timeout=boot_timeout,
                 )
-            attached = False
+                checked_run("sh -c " + shlex.quote(io_script), timeout=io_timeout)
             checked_run("test -c /dev/hvisor", timeout=15.0)
-            # A detached screen keeps reading the PTY. Close it before the
-            # next boot so two screen sessions cannot steal each other's data.
-            checked_run("screen -S hvisor-ci-zone1 -X quit", timeout=15.0)
             if iteration < iterations:
                 checked_run("./hvisor zone shutdown -id 1", timeout=30.0)
             print(f"[x86 zone1] iteration {iteration} passed", flush=True)
         finally:
-            if attached:
-                try:
-                    term.backend.write(b"\x14d")
-                except OSError as exc:
-                    print(f"[x86 zone1] could not detach console: {exc}", flush=True)
             path = logs_dir(cfg) / f"x86_zone1_iteration_{iteration}.log"
             path.write_text(term.tail_since(offset), encoding="utf-8")
             print(f"[x86 zone1] saved {path}", flush=True)
@@ -385,76 +275,25 @@ def asterinas_zone1_regression(cfg: dict[str, Any], term: Terminal | None) -> in
     if term is None:
         raise SystemExit("terminal backend is required")
 
-    _, _ = run_and_print_quiet(term, "cd /root", quiet_seconds=1.0, max_duration=15.0)
-    _, _ = run_and_print_quiet(
-        term,
-        "cat boot_zone1_asterinas.sh",
-        quiet_seconds=1.0,
-        max_duration=15.0,
-    )
-    _, _ = run_and_print_quiet(
-        term,
-        "bash boot_zone1_asterinas.sh",
-        quiet_seconds=15,
-        max_duration=45.0,
+    run_and_print_quiet(term, "cd /root", max_duration=15.0)
+    previous = term.pts_paths()
+    run_and_print_quiet(
+        term, "bash boot_zone1_asterinas.sh", quiet_seconds=15, max_duration=45.0
     )
     zone_list_out, _ = run_and_print_quiet(
-        term,
-        "./hvisor zone list",
-        quiet_seconds=1.0,
-        max_duration=15.0,
-        check_exit=False,
+        term, "./hvisor zone list", max_duration=15.0, check_exit=False
     )
-    zone_list_shows_running(zone_list_out, "asterinas")
-
-    pts_output, _ = run_and_print_quiet(
-        term,
-        "ls -1 /dev/pts/[0-9]*",
-        quiet_seconds=1.0,
-        max_duration=15.0,
-    )
-    pts_numbers = sorted(
-        int(match) for match in re.findall(r"/dev/pts/(\d+)", pts_output)
-    )
-    if not pts_numbers:
-        raise TerminalCommandError(
-            "failed to find numeric pts from 'ls -1 /dev/pts/[0-9]*'"
+    zone_list_shows_running(zone_list_out, cfg["zone1_name"])
+    pts = term.wait_for_new_pty(previous, timeout=cfg["zone1_boot_timeout"])
+    with zone1_session(cfg, term, pts):
+        rc, output = term.run(
+            "asterinas-regression", "/test/run_regression_test.sh", timeout=900
         )
-    max_pts = pts_numbers[-1]
-
-    _ = run_and_print_send_only(term, f"screen /dev/pts/{max_pts}", read_duration=20.0)
-    _ = read_and_print_until_quiet(term, quiet_seconds=3.0, max_duration=30.0)
-
-    regression_marker = "__HV_REGRESSION_RC_"
-    term.send_one_by_one(f"/test/run_regression_test.sh; echo {regression_marker}$?")
-    output = ""
-    deadline = time.monotonic() + 900.0
-    while time.monotonic() < deadline:
-        chunk = term.read_for(duration=2.0)
-        if not chunk:
-            continue
-        output += chunk
-        print(chunk, end="", flush=True)
-
-        rc_match = re.search(re.escape(regression_marker) + r"(\d+)", output)
-        if rc_match is not None and rc_match.group(1) != "0":
-            raise TerminalCommandError(
-                f"Asterinas regression exited with rc={rc_match.group(1)}"
-            )
-        if rc_match is not None and "All regression tests passed" in output:
-            break
-    if "All regression tests passed" not in output:
-        raise TerminalCommandError("Asterinas regression completion marker not found")
-
-    # Ctrl-A d detaches from GNU screen; Ctrl-A Ctrl-A d is not a detach.
-    term.backend.write(b"\x01d")
-    time.sleep(1.0)
-    term.backend.write(b"\r")
-    detach_output = read_and_print_until_quiet(
-        term, quiet_seconds=2.0, max_duration=10.0
-    )
-    if "root@zone0" not in detach_output:
-        raise TerminalCommandError("failed to return to zone0 after screen detach")
+        if rc != 0 or "All regression tests passed" not in output:
+            raise TerminalCommandError(f"Asterinas regression did not pass (rc={rc})")
+    rc, _ = term.run("zone0-return", "test -c /dev/hvisor", timeout=15)
+    if rc != 0:
+        raise TerminalCommandError("failed to return to Zone 0 after Asterinas")
     print("asterinas_zone1_regression_passed", flush=True)
     return 0
 
@@ -514,6 +353,20 @@ def load_runtime_config(args: argparse.Namespace) -> dict[str, Any]:
     if uboot_step <= 0:
         uboot_step = max(uboot_prompt, 60.0)
 
+    zone1_commands = tests.get("zone1_commands", [])
+    if not isinstance(zone1_commands, list) or any(
+        not isinstance(command, str)
+        or not command.strip()
+        or "\n" in command
+        or "\r" in command
+        for command in zone1_commands
+    ):
+        raise ValueError(
+            f"{args.bid}: tests.zone1_commands must be single-line commands"
+        )
+    zone1_char_delay = float(tests.get("zone1_char_delay", 0))
+    if not 0 <= zone1_char_delay <= 1:
+        raise ValueError(f"{args.bid}: tests.zone1_char_delay must be between 0 and 1")
     return {
         "bid": args.bid,
         "arch": arch,
@@ -535,6 +388,9 @@ def load_runtime_config(args: argparse.Namespace) -> dict[str, Any]:
         "uboot_autoboot_window": float(tests.get("uboot_autoboot_window", 0.0)),
         "zone0_ready_pattern": str(tests.get("zone0_ready_pattern", "")).strip(),
         "zone0_shell_timeout": float(tests.get("zone0_shell_timeout", 180.0)),
+        "zone1_name": str(tests.get("zone1_name", "linux2")),
+        "zone1_commands": zone1_commands,
+        "zone1_char_delay": zone1_char_delay,
         "zone1_iterations": int(tests.get("zone1_iterations", 1)),
         "zone1_boot_timeout": float(tests.get("zone1_boot_timeout", 60.0)),
         "zone1_io_timeout": float(tests.get("zone1_io_timeout", 120.0)),
@@ -564,7 +420,8 @@ def load_runtime_config(args: argparse.Namespace) -> dict[str, Any]:
     }
 
 
-def build_terminal(cfg: dict[str, Any], log_path: Path | None = None) -> Terminal:
+def build_terminal(cfg: dict[str, Any]) -> Terminal:
+    log_path = cfg["console_log"]
     if cfg["mode"] == "qemu":
         return Terminal.from_qemu_socket(path=cfg["socket_path"], log_path=log_path)
     return Terminal.from_serial(
@@ -577,65 +434,46 @@ def build_terminal(cfg: dict[str, Any], log_path: Path | None = None) -> Termina
 def main() -> int:
     args = parse_args()
     cfg = load_runtime_config(args)
+    cfg["console_log"] = logs_dir(cfg) / bid_log_name(cfg["bid"])
+    cfg["console_log"].write_text("", encoding="utf-8")
     try:
         for case_name in cfg["cases"]:
             case_fn = CASE_HANDLERS.get(case_name)
             if case_fn is None:
-                available = ", ".join(sorted(CASE_HANDLERS.keys()))
+                available = ", ".join(sorted(CASE_HANDLERS))
                 raise SystemExit(f"unknown case '{case_name}', available: {available}")
 
-            if case_name == "zone0_start":
-                try:
-                    rc = case_fn(cfg, None)
-                except (TerminalTimeoutError, TerminalCommandError) as exc:
-                    print(
-                        f"[ci_runner] failed in case '{case_name}': {exc}", flush=True
-                    )
-                    return 1
-                if rc != 0:
-                    return rc
-                time.sleep(5.0)
-                continue
-
-            term = get_board_terminal(cfg) if cfg["mode"] == "board" else None
-            if term is None and cfg["mode"] == "board":
-                log_path = logs_dir(cfg) / "board_console.log"
-                log_path.write_text("", encoding="utf-8")
-                term = build_terminal(cfg, log_path)
+            term = (
+                get_board_terminal(cfg)
+                if cfg["mode"] == "board"
+                else cfg.get("_qemu_term")
+            )
+            if term is None and cfg["mode"] == "board" and case_name != "zone0_start":
+                term = build_terminal(cfg)
                 term.open()
                 cfg["_board_term"] = term
 
-            if cfg["mode"] == "qemu":
-                with build_terminal(cfg) as qemu_term:
-                    try:
-                        rc = case_fn(cfg, qemu_term)
-                    except (TerminalTimeoutError, TerminalCommandError) as exc:
-                        print(
-                            f"[ci_runner] failed in case '{case_name}': {exc}",
-                            flush=True,
-                        )
-                        return 1
-                    if rc != 0:
-                        return rc
-            else:
-                assert term is not None
-                try:
-                    rc = case_fn(cfg, term)
-                except (TerminalTimeoutError, TerminalCommandError) as exc:
-                    print(
-                        f"[ci_runner] failed in case '{case_name}': {exc}", flush=True
-                    )
-                    return 1
-                if rc != 0:
-                    return rc
+            try:
+                rc = case_fn(cfg, term)
+            except (TerminalTimeoutError, TerminalCommandError) as exc:
+                print(f"[ci_runner] failed in case '{case_name}': {exc}", flush=True)
+                return 1
+            if rc != 0:
+                return rc
             time.sleep(5.0)
         return 0
     finally:
-        release_logs_ownership(cfg)
-        close_board_terminal(cfg)
-        terminate_managed_process(cfg)
-        if cfg.get("mode") == "board":
-            board_power_off(cfg)
+        try:
+            if qemu_term := cfg.get("_qemu_term"):
+                qemu_term.close()
+            close_board_terminal(cfg)
+        finally:
+            try:
+                terminate_managed_process(cfg)
+                if cfg["mode"] == "board":
+                    board_power_off(cfg)
+            finally:
+                release_logs_ownership(cfg)
 
 
 if __name__ == "__main__":

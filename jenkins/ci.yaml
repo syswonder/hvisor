@@ -4,6 +4,8 @@ bids:
       - KDIR=/home/light/DEMO/linux/linux-6.10
     tests:
       mode: qemu
+      zone1_commands:
+        - 'test "$(uname -m)" = riscv64'
       cases:
         - zone0_start
         - zone1_start
@@ -14,6 +16,8 @@ bids:
     tests:
       mode: qemu
       uboot_cmd: bootm 0x40400000 - 0x40000000
+      zone1_commands:
+        - 'test "$(uname -m)" = aarch64'
       cases:
         - zone0_start
         - zone1_start
@@ -59,6 +63,8 @@ bids:
       - KDIR=/home/light/DEMO/linux/kernel-5.10
     tests:
       mode: board
+      zone1_commands:
+        - 'test "$(uname -m)" = aarch64'
       serial: /dev/serial/by-path/pci-0000:00:14.0-usb-0:7:1.0-port0
       power_serial: /dev/serial/by-path/pci-0000:00:14.0-usb-0:10:1.0-port0
       power_channel: 3
@@ -114,6 +120,8 @@ bids:
     tests:
       mode: qemu
       artifact_dir: qemu_asterinas
+      zone1_name: asterinas
+      zone1_char_delay: 0.02
       cases:
         - zone0_start
         - asterinas_zone1_regression
