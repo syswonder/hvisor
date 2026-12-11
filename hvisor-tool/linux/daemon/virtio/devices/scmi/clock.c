@@ -31,14 +31,6 @@
 #define SCMI_CLK_ATTR_PARENT_CLOCK (1U << 28)
 #define SCMI_CLK_ATTR_EXTENDED_NAME (1U << 29)
 
-/* SCMI Clock Subcommands */
-#define HVISOR_SCMI_CLOCK_DESCRIBE_RATES 0x03
-#define HVISOR_SCMI_CLOCK_RATE_GET 0x04
-#define HVISOR_SCMI_CLOCK_RATE_SET 0x05
-#define HVISOR_SCMI_CLOCK_CONFIG_GET 0x06
-#define HVISOR_SCMI_CLOCK_CONFIG_SET 0x07
-#define HVISOR_SCMI_CLOCK_NAME_GET 0x08
-
 /* Define additional structures for clock operations */
 struct clock_rates_info {
     __u32 clock_id;
@@ -341,7 +333,7 @@ static int handle_clock_rate_get(SCMIDev *dev, uint16_t token,
 
     struct hvisor_scmi_clock_args args = {0};
     args.zone_id = dev->zone_id;
-    struct clock_rate_info *rate_info = (struct clock_rate_info *)&args.u.data;
+    struct clock_rate_info *rate_info = (struct clock_rate_info *)&args.u;
     rate_info->clock_id = phys_id;
 
     int ret =
@@ -397,7 +389,7 @@ static int handle_clock_rate_set(SCMIDev *dev, uint16_t token,
     struct hvisor_scmi_clock_args args = {0};
     args.zone_id = dev->zone_id;
     struct clock_rate_set_info *rate_set_info =
-        (struct clock_rate_set_info *)&args.u.data;
+        (struct clock_rate_set_info *)&args.u;
     rate_set_info->clock_id = phys_id;
     rate_set_info->flags = flags;
     rate_set_info->rate = requested_rate;
@@ -450,8 +442,7 @@ static int handle_clock_config_get(SCMIDev *dev, uint16_t token,
 
     struct hvisor_scmi_clock_args args = {0};
     args.zone_id = dev->zone_id;
-    struct clock_config_info *config_info =
-        (struct clock_config_info *)&args.u.data;
+    struct clock_config_info *config_info = (struct clock_config_info *)&args.u;
     config_info->clock_id = phys_id;
     config_info->flags = flags;
 
@@ -498,8 +489,7 @@ static int handle_clock_config_set(SCMIDev *dev, uint16_t token,
     }
     struct hvisor_scmi_clock_args args = {0};
     args.zone_id = dev->zone_id;
-    struct clock_config_info *config_info =
-        (struct clock_config_info *)&args.u.data;
+    struct clock_config_info *config_info = (struct clock_config_info *)&args.u;
     config_info->clock_id = phys_id;
     config_info->config = r->attributes;
 
@@ -544,7 +534,7 @@ static int handle_clock_name_get(SCMIDev *dev, uint16_t token,
 
     struct hvisor_scmi_clock_args args = {0};
     args.zone_id = dev->zone_id;
-    struct clock_name_info *name_info = (struct clock_name_info *)&args.u.data;
+    struct clock_name_info *name_info = (struct clock_name_info *)&args.u;
     name_info->clock_id = phys_id;
 
     int ret =
