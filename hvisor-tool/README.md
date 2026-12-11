@@ -5,9 +5,11 @@ This repository contains the command-line tools and kernel modules associated wi
 
 ```
 hvisor-tool
-	-tools: Contains the command-line tools and Virtio daemon
-	-driver: Kernel modules for hvisor
-	-examples: Example configuration files for different environments
+	-common: Headers and sources shared by the tools and daemon
+	-linux/tool: Command-line tools
+	-linux/daemon: Virtio daemon
+	-linux/driver: Kernel modules for hvisor
+	-linux/examples: Example configuration files for different environments
 ```
 
 ## Compilation Steps
@@ -24,7 +26,7 @@ Where `<arch>` should be one of `arm64`, `riscv`, `loongarch`, or `x86_64`.
 
 `<log>` can be one of the following: `LOG_DEBUG`, `LOG_INFO`, `LOG_WARNING`, `LOG_ERR`, or `LOG_CRIT`, to control the log output level of the Virtio daemon.
 
-`/path/to/your-linux` is the kernel source directory for the root Linux. Specific compilation options can be found in [Makefile](./Makefile), [tools/Makefile](./tools/Makefile), and [driver/Makefile](./driver/Makefile).
+`/path/to/your-linux` is the kernel source directory for the root Linux. Specific compilation options can be found in [Makefile](./Makefile), [linux/Makefile](./linux/Makefile), and [linux/driver/Makefile](./linux/driver/Makefile).
 
 `LIBC` specifies the C library (`libc`) to be used when compiling `hvisor-tool`, and it can be either `gnu` or `musl`.
 
@@ -34,7 +36,7 @@ For example, to compile the command-line tools for `arm64`, you can run:
 make all ARCH=arm64 LOG=LOG_WARNING KDIR=~/linux
 ```
 
-This will generate the tools in `tools/hvisor` and the kernel module in `driver/hvisor.ko`, which you can copy to the root Linux root filesystem and use.
+This will generate the tool in `linux/tool/hvisor` and the kernel module in `linux/driver/hvisor.ko`, which you can copy to the root Linux root filesystem and use.
 
 ## Usage Steps
 
@@ -66,9 +68,9 @@ On root Linux zone0, the command-line tools can be used to create and shut down 
 
   `<vm_config.json>` is a file describing the virtual machine configuration. For example:
 
-  * [Start zone1 on QEMU-aarch64](./examples/qemu-aarch64/with_virtio_blk_console/zone1_linux.json): You can refer to [here](./examples/qemu-aarch64/with_virtio_blk_console/README.md) for how to configure and start a Linux on zone1.
+  * [Start zone1 on QEMU-aarch64](./linux/examples/qemu-aarch64/with_virtio_blk_console/zone1_linux.json): You can refer to [here](./linux/examples/qemu-aarch64/with_virtio_blk_console/README.md) for how to configure and start a Linux on zone1.
 
-  * [Start zone1 on NXP-aarch64](./examples/nxp-aarch64/zone1_linux.json): When using this file to start zone1, the Virtio daemon needs to be started first, and the corresponding configuration file is [virtio_cfg.json](./examples/nxp-aarch64/virtio_cfg.json).
+  * [Start zone1 on NXP-aarch64](./linux/examples/nxp-aarch64/zone1_linux.json): When using this file to start zone1, the Virtio daemon needs to be started first, and the corresponding configuration file is [virtio_cfg.json](./linux/examples/nxp-aarch64/virtio_cfg.json).
 
 * Shut down the virtual machine with ID 1:
 
@@ -123,7 +125,7 @@ The `&` part indicates that this command will run in the background. Since the V
     tail -f /var/log/syslog | grep hvisor-tool
     ```
 
-`virtio_cfg.json` is a JSON file that describes the Virtio devices, such as [virtio_cfg.json](./examples/nxp-aarch64/virtio_cfg.json). The example file will perform the following actions:
+`virtio_cfg.json` is a JSON file that describes the Virtio devices, such as [virtio_cfg.json](./linux/examples/nxp-aarch64/virtio_cfg.json). The example file will perform the following actions:
 
 1. **Memory Mapping**
 
@@ -145,7 +147,7 @@ If the `net` device's `status` attribute is set to `enable`, a Virtio-net device
 
 5. **Create Virtio-gpu Device**
 
-To use the Virtio-gpu device, the `VIRTIO_GPU=y` option must be added to the `hvisor-tool` compile command, and `libdrm` should be installed along with other configurations. For more details, please refer to [hvisor-book](https://hvisor.syswonder.org/chap04/subchap03/VirtIO/GPUDevice.html) and the [configuration example](./examples/qemu-aarch64/with_virtio_gpu/README.md). If the `gpu` device's `status` attribute is set to `enable`, a Virtio-gpu device will be created, with the MMIO region starting at `0xa003400`, the length set to `0x200`, and the interrupt number set to 74. The default scanout dimensions are a width of `1280px` and a height of `800px`.
+To use the Virtio-gpu device, the `VIRTIO_GPU=y` option must be added to the `hvisor-tool` compile command, and `libdrm` should be installed along with other configurations. For more details, please refer to [hvisor-book](https://hvisor.syswonder.org/chap04/subchap03/VirtIO/GPUDevice.html) and the [configuration example](./linux/examples/qemu-aarch64/with_virtio_gpu/README.md). If the `gpu` device's `status` attribute is set to `enable`, a Virtio-gpu device will be created, with the MMIO region starting at `0xa003400`, the length set to `0x200`, and the interrupt number set to 74. The default scanout dimensions are a width of `1280px` and a height of `800px`.
 
 #### Adding Virtio Devices to a Running Daemon
 

@@ -1,6 +1,6 @@
 <p align = "center">
 <br><br>
-<img src="https://www.syswonder.org/_media/hvisor-logo.svg">
+<img src="./.github/assets/hvisor-logo.svg" alt="hvisor logo">
 <br><br>
 <!-- <img src="https://img.shields.io/badge/hvisor-orange" /> -->
 <a href="https://github.com/syswonder/hvisor/actions/workflows/ci.yml"><img src="https://github.com/syswonder/hvisor/actions/workflows/ci.yml/badge.svg?branch=dev" alt="CI" style="max-width: 100%;"></a>
@@ -24,7 +24,7 @@ hvisor is a Type-1 bare-metal virtual machine monitor implemented in Rust, featu
   - Memory Virtualization: Pre-allocated virtual machine memory space via configuration files.
   - I/O Virtualization: Supports device passthrough and virtio paravirtualization.
 - **Multi-platform Support**: Supports various architectures, including `aarch64`, `riscv64`, `loongarch64` and `x86_64`.
-- **Virtual Machine Management**: Virtual machines are managed through a Linux environment in zone0 (root-linux), with basic management tasks (create, start, stop, delete) handled via the command-line tool [hvisor-tool](https://github.com/syswonder/hvisor-tool).
+- **Virtual Machine Management**: Virtual machines are managed through a Linux environment in zone0 (root-linux), with basic management tasks (create, start, stop, delete) handled via the command-line tool [hvisor-tool](./hvisor-tool).
 - **Formal Verification**: Part of the hvisor code is undergoing formal verification using the [verus](https://github.com/verus-lang/verus) tool.
 
 ## Device Support

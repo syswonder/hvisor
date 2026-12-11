@@ -5,9 +5,11 @@ README：[中文](./README-zh.md) | [English](./README.md)
 
 ```
 hvisor-tool
-	-tools: 包含命令行工具以及Virtio守护进程
-	-driver: hvisor对应的内核模块
-	-examples: 不同运行环境下的配置文件示例
+	-common: 命令行工具与守护进程共享的头文件及源码
+	-linux/tool: 命令行工具
+	-linux/daemon: Virtio守护进程
+	-linux/driver: hvisor对应的内核模块
+	-linux/examples: 不同运行环境下的配置文件示例
 ```
 
 ## 编译步骤
@@ -24,7 +26,7 @@ make all ARCH=<arch> LOG=<log> KDIR=/path/to/your-linux LIBC=[gnu/musl] VIRTIO_G
 
 `<log>`为`LOG_DEBUG`、`LOG_INFO`、`LOG_WARNING`、`LOG_ERR`、`LOG_CRIT`之一，用来控制Virtio守护进程的日志输出等级。
 
-`/path/to/your-linux`为root linux的kernel源码目录。具体的编译选项请见[Makefile](./Makefile)、[tools/Makefile](./tools/Makefile)、[driver/Makefile](./driver/Makefile)。
+`/path/to/your-linux`为root linux的kernel源码目录。具体的编译选项请见[Makefile](./Makefile)、[linux/Makefile](./linux/Makefile)、[linux/driver/Makefile](./linux/driver/Makefile)。
 
 `LIBC`指定编译`hvisor-tool`时使用的`libc`库，可为`gnu`或`musl`。
 
@@ -34,7 +36,7 @@ make all ARCH=<arch> LOG=<log> KDIR=/path/to/your-linux LIBC=[gnu/musl] VIRTIO_G
 make all ARCH=arm64 LOG=LOG_WARNING KDIR=~/linux
 ```
 
-即可在`tools/hvisor`和`driver/hvisor.ko`，将其复制到root linux的根文件系统，使用即可。
+即可在`linux/tool/hvisor`和`linux/driver/hvisor.ko`获取产物，将其复制到root linux的根文件系统，使用即可。
 
 ## 使用步骤
 
@@ -66,9 +68,9 @@ rmmod hvisor.ko
 
   `<vm_config.json>`是描述一个虚拟机配置的文件，例如：
 
-  * [在QEMU-aarch64上启动zone1](./examples/qemu-aarch64/with_virtio_blk_console/zone1_linux.json)：可参考[这里](./examples/qemu-aarch64/with_virtio_blk_console/README.md)了解如何配置并在zone1上启动一个linux。
+  * [在QEMU-aarch64上启动zone1](./linux/examples/qemu-aarch64/with_virtio_blk_console/zone1_linux.json)：可参考[这里](./linux/examples/qemu-aarch64/with_virtio_blk_console/README.md)了解如何配置并在zone1上启动一个linux。
 
-  * [在NXP-aarch64上启动zone1](./examples/nxp-aarch64/zone1_linux.json)：使用该文件直接启动zone1时，需首先启动Virtio守护进程，对应的配置文件为[virtio_cfg.json](./examples/nxp-aarch64/virtio_cfg.json)。
+  * [在NXP-aarch64上启动zone1](./linux/examples/nxp-aarch64/zone1_linux.json)：使用该文件直接启动zone1时，需首先启动Virtio守护进程，对应的配置文件为[virtio_cfg.json](./linux/examples/nxp-aarch64/virtio_cfg.json)。
 
 * 关闭id为1的虚拟机：
 
@@ -123,7 +125,7 @@ nohup ./hvisor virtio start virtio_cfg.json &
     tail -f /var/log/syslog | grep hvisor-tool
     ```
 
-`virtio_cfg.json` 则是一个描述Virtio设备的JSON file，例如[virtio_cfg.json](./examples/nxp-aarch64/virtio_cfg.json)。该示例文件会依次执行：
+`virtio_cfg.json` 则是一个描述Virtio设备的JSON file，例如[virtio_cfg.json](./linux/examples/nxp-aarch64/virtio_cfg.json)。该示例文件会依次执行：
 
 1. 地址空间映射
 
@@ -145,7 +147,7 @@ nohup ./hvisor virtio start virtio_cfg.json &
 
 5. 创建Virtio-gpu设备
 
-要使用virtio-gpu设备，需要在hvisor-tool编译命令中加入`VIRTIO_GPU=y`字段，同时还需安装`libdrm`并进行其他配置，具体请见[hvisor-book](https://hvisor.syswonder.org/chap04/subchap03/VirtIO/GPUDevice.html)和[配置文件示例](./examples/qemu-aarch64/with_virtio_gpu/README.md)。配置文件中如果`gpu`设备`status`属性为`enable`，则会创建一个 Virtio-gpu 设备，其 MMIO 区域从 `0xa003400` 开始，长度为 `0x200`，中断号为 74。默认的扫描输出(scanout)尺寸为宽度 `1280px`，高度 `800px`。
+要使用virtio-gpu设备，需要在hvisor-tool编译命令中加入`VIRTIO_GPU=y`字段，同时还需安装`libdrm`并进行其他配置，具体请见[hvisor-book](https://hvisor.syswonder.org/chap04/subchap03/VirtIO/GPUDevice.html)和[配置文件示例](./linux/examples/qemu-aarch64/with_virtio_gpu/README.md)。配置文件中如果`gpu`设备`status`属性为`enable`，则会创建一个 Virtio-gpu 设备，其 MMIO 区域从 `0xa003400` 开始，长度为 `0x200`，中断号为 74。默认的扫描输出(scanout)尺寸为宽度 `1280px`，高度 `800px`。
 
 #### 向运行中的守护进程添加 Virtio 设备
 

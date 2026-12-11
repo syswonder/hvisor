@@ -1,7 +1,7 @@
 .vscode/
-/tools/hvisor
-/tools/ivc_demo
-/tools/rpmsg_demo
+/linux/tool/hvisor
+/linux/tool/ivc_demo
+/linux/tool/rpmsg_demo
 *.mod.[co]
 *.mod
 *.[oa]
@@ -11,11 +11,10 @@
 *.tmp
 Module.symvers
 modules.order
-driver/*.ko
+linux/driver/*.ko
 *.s
 *.d
 *_compile.sh
-/cJSON/
 cp.sh
 rpmsg_demo
 __loongarch*

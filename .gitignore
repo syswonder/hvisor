@@ -44,3 +44,7 @@ jenkins-cli.jar
 tools/kconfig/.venv/
 tools/kconfig/__pycache__/
 kernel_build/
+
+# Python bytecode
+__pycache__/
+*.pyc

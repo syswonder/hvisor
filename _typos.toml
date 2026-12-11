@@ -29,6 +29,9 @@ Writeable = "Writeable"
 synopsys = "synopsys"
 cros = "cros"
 
+# Serial console tool installed by docker/Dockerfile.
+tio = "tio"
+
 # Tokens from Linux configs and DTS files.
 TME = "TME"
 als = "als"

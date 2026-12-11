@@ -14,13 +14,13 @@
 // Authors:
 //
 #![allow(unused)]
+#[cfg(virtio_pci)]
+use crate::device::irqchip::inject_irq;
 use crate::{
     arch::cpu::this_cpu_id,
     arch::ipi::arch_notify_event,
     consts::{IPI_EVENT_DWC_MSI_INJECT, IPI_EVENT_VCPU_SUSPEND, MAX_CPU_NUM},
     cpu_data::{this_cpu_data, vcpu_suspend, CpuSet},
-    device::irqchip::{handle_virtio_irq_event, inject_irq},
-    platform::IRQ_WAKEUP_VIRTIO_DEVICE,
 };
 #[cfg(virtio_pci)]
 use crate::{
@@ -32,8 +32,6 @@ use spin::Mutex;
 
 pub const IPI_EVENT_WAKEUP: usize = 0;
 pub const IPI_EVENT_SHUTDOWN: usize = 1;
-pub const IPI_EVENT_VIRTIO_INJECT_IRQ: usize = 2;
-pub const IPI_EVENT_WAKEUP_VIRTIO_DEVICE: usize = 3;
 pub const IPI_EVENT_VIRTIO_PCI_CONFIG: usize = 10;
 pub const IPI_EVENT_VIRTIO_PCI_DATA: usize = 11;
 pub const IPI_EVENT_VIRTIO_PCI_DONE: usize = 12;
@@ -114,21 +112,12 @@ fn handle_event(event: Option<usize>) -> bool {
         Some(IPI_EVENT_SHUTDOWN) => {
             #[cfg(target_arch = "loongarch64")]
             {
-                // Shutdown coalescing may have discarded the queued IRQ-sync
-                // event. Apply the cleared software bitmap before idling so the
-                // next zone cannot inherit stale GINTC.VIP bits.
-                crate::device::irqchip::ls7a2000::sync_guest_irqs();
+                // Apply the lines cleared by `hv_zone_shutdown()` before
+                // idling so the next zone cannot inherit stale GINTC.VIP bits.
+                crate::device::irqchip::flush_current_guest_irqs();
             }
             cpu_data.arch_cpu.idle();
             false
-        }
-        Some(IPI_EVENT_VIRTIO_INJECT_IRQ) => {
-            handle_virtio_irq_event();
-            true
-        }
-        Some(IPI_EVENT_WAKEUP_VIRTIO_DEVICE) => {
-            inject_irq(IRQ_WAKEUP_VIRTIO_DEVICE, false);
-            true
         }
         Some(IPI_EVENT_DWC_MSI_INJECT) => {
             #[cfg(all(target_arch = "aarch64", irq_gicv3, dwc_pcie, dwc_msi))]
