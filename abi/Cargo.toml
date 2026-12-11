@@ -1,0 +1,9 @@
+[package]
+name = "hvisor-abi"
+version = "0.1.0"
+edition = "2021"
+description = "Shared ABI definitions for hvisor and hvisor-tool"
+license = "MulanPSL-2.0"
+
+[lib]
+path = "src/lib.rs"

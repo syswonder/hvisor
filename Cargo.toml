@@ -1,3 +1,7 @@
+[workspace]
+members = [".", "abi"]
+default-members = ["."]
+
 [package]
 name = "hvisor"
 version = "0.6.0"
