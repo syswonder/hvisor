@@ -304,6 +304,9 @@ def x86_qemu_zone1_regression(cfg: dict[str, Any], term: Terminal | None) -> int
         return output
 
     checked_run("cd /root")
+    checked_run(
+        "test -b /dev/vdb && test -w /dev/vdb && ! grep -q '^/dev/vdb ' /proc/mounts"
+    )
     before_pts = set(re.findall(r"/dev/pts/\d+", checked_run("ls -1 /dev/pts/[0-9]*")))
     pts = ""
     for iteration in range(1, iterations + 1):
@@ -387,6 +390,16 @@ def asterinas_zone1_regression(cfg: dict[str, Any], term: Terminal | None) -> in
     )
     if term is None:
         raise SystemExit("terminal backend is required")
+
+    rc, _ = term.run(
+        "asterinas_disk",
+        "test -b /dev/vdb && test -w /dev/vdb && ! grep -q '^/dev/vdb ' /proc/mounts",
+        timeout=30.0,
+    )
+    if rc != 0:
+        raise TerminalCommandError(
+            "Zone 1 backing disk /dev/vdb is unavailable or mounted"
+        )
 
     _, _ = run_and_print_quiet(term, "cd /root", quiet_seconds=1.0, max_duration=15.0)
     _, _ = run_and_print_quiet(

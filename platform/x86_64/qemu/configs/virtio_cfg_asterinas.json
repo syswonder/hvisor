@@ -37,7 +37,7 @@
                     "addr": "0xFEB00400",
                     "len": "0x200",
                     "irq": "18",
-                    "img": "/zone1_disk.img"
+                    "img": "/dev/vdb"
                 }
             ]
         }
