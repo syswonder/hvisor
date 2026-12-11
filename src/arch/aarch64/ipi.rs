@@ -148,7 +148,7 @@ pub fn handle_guest_sgir(value: u32) {
 fn post_guest_sgi(irq_id: usize, target_list: u8, filter: u32) {
     let source_cpu = this_cpu_id();
     // GICv2 can only encode sources 0..8.
-    if source_cpu >= crate::device::irqchip::gicv2::pending::MAX_CPU_NUM {
+    if source_cpu >= crate::device::irqchip::gicv2::MAX_CPU_NUM {
         warn!(
             "GICv2 SGI {} from CPU{} has no valid source",
             irq_id, source_cpu

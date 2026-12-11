@@ -32,8 +32,8 @@ use crate::device::irqchip::gicv2::lr::{
     clear_guest_sgi_pending, clear_guest_sgi_pending_sources, read_pending_sgi_lr_summary,
     MAINTENANCE_INTERRUPT,
 };
-use crate::device::irqchip::gicv2::pending::MAX_CPU_NUM;
 use crate::device::irqchip::gicv2::GICV2;
+use crate::device::irqchip::gicv2::MAX_CPU_NUM;
 use crate::device::irqchip::{is_sgi, GuestIrqSignal, PendingR0, SGIS_NUM, SPI_RANGE};
 use crate::error::HvResult;
 use crate::memory::{mmio_perform_access, MMIOAccess, MemFlags, MemoryRegion};

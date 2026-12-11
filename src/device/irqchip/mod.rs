@@ -48,9 +48,8 @@ pub fn post_guest_irq(
     if irq_id >= GUEST_IRQ_NR {
         return false;
     }
-    // Only SGIs and SPIs can be posted so far; the LR flush has no PPI path
-    // yet. PPIs (e.g. a vCPU virtual timer) and LPIs (virtio-pci or
-    // passthrough MSI) still go through `inject_irq()`. Posting LPIs (>= 8192)
+    // Only SGIs and SPIs can be posted so far. Physical PPIs/SPIs and
+    // virtio-pci LPIs still go through `inject_irq()`. Posting LPIs (>= 8192)
     // will also need storage beyond `GUEST_IRQ_NR`.
     #[cfg(target_arch = "aarch64")]
     if !is_sgi(irq_id) && !is_spi(irq_id) {
@@ -125,22 +124,13 @@ pub fn flush_current_guest_irqs() {
     crate::arch::vcpu::flush_guest_irqs();
 }
 
-/// Run the controller-independent pending claim/retry flow.
-pub fn flush_guest_irq_state(
-    state: &GuestCpuIrqState,
-    install: impl FnMut(usize) -> bool,
-    rearm_maintenance: impl FnOnce(),
-) {
-    if state.flush_pending_with(install) {
-        rearm_maintenance();
-    }
-}
-
 #[cfg(all(irq_gicv2, target_arch = "aarch64"))]
 pub mod gicv2;
 #[cfg(all(irq_gicv2, target_arch = "aarch64"))]
 pub use gicv2::{
-    gicd::set_ispender, lr::inject_irq, percpu_init, primary_init_early, primary_init_late,
+    gicd::set_ispender,
+    lr::{discard_local_guest_irqs, inject_irq},
+    percpu_init, primary_init_early, primary_init_late,
     vgic::set_sgi_irq,
 };
 
@@ -148,7 +138,9 @@ pub use gicv2::{
 pub mod gicv3;
 #[cfg(all(irq_gicv3, target_arch = "aarch64"))]
 pub use gicv3::{
-    gicd::set_ispender, lr::inject_irq, percpu_init, primary_init_early, primary_init_late,
+    gicd::set_ispender,
+    lr::{discard_local_guest_irqs, inject_irq},
+    percpu_init, primary_init_early, primary_init_late,
 };
 
 // GIC INTID ranges, shared by GICv2 and GICv3.
@@ -161,6 +153,11 @@ pub(crate) const SPI_RANGE: core::ops::Range<usize> = 32..1020;
 #[cfg(target_arch = "aarch64")]
 pub(crate) fn is_sgi(intid: usize) -> bool {
     SGI_RANGE.contains(&intid)
+}
+
+#[cfg(target_arch = "aarch64")]
+pub(crate) fn is_ppi(intid: usize) -> bool {
+    (SGI_RANGE.end..SPI_RANGE.start).contains(&intid)
 }
 
 #[cfg(target_arch = "aarch64")]

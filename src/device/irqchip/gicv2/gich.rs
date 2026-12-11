@@ -133,10 +133,14 @@ impl GichLr {
         lr
     }
 
-    /// A software (HW=0) SPI in the pending state.
-    pub fn new_pending_spi(vintid: usize) -> Self {
+    /// A pending PPI or SPI.
+    pub fn new_pending(vintid: usize, is_hardware: bool) -> Self {
         let mut lr = Self(0);
         lr.0.set_bits(0..10, vintid as u32);
+        if is_hardware {
+            lr.0.set_bits(10..20, vintid as u32);
+            lr.0.set_bit(31, true);
+        }
         lr.set_pending(true);
         lr
     }
@@ -151,6 +155,14 @@ impl GichLr {
 
     pub fn vintid(self) -> usize {
         self.0.get_bits(0..10) as usize
+    }
+
+    pub fn is_hw(self) -> bool {
+        self.0.get_bit(31)
+    }
+
+    pub fn pintid(self) -> usize {
+        self.0.get_bits(10..20) as usize
     }
 
     /// CPUID field: the requesting CPU of a software SGI.

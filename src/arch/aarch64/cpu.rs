@@ -17,6 +17,7 @@ use crate::{
     arch::{mm::new_s2_memory_set, sysreg::write_sysreg},
     consts::{MAX_CPU_NUM, PAGE_SIZE, PER_CPU_ARRAY_PTR, PER_CPU_SIZE},
     cpu_data::{this_cpu_data, VcpuState},
+    device::irqchip::{discard_local_guest_irqs, flush_current_guest_irqs},
     memory::{
         addr::PHYS_VIRT_OFFSET, mm::PARKING_MEMORY_SET, GuestPhysAddr, HostPhysAddr, MemFlags,
         MemoryRegion, VirtAddr, PARKING_INST_PAGE,
@@ -201,13 +202,15 @@ impl ArchCpu {
             // Return to AArch32 Supervisor (SVC) mode, disable IRQ, FIQ, ABT
             SPSR_EL2.set(0x1D3);
         }
+        // Clear List registers left by the previous guest.
+        discard_local_guest_irqs();
         this_cpu_data().vcpu.set_running();
         info!(
             "cpu {} started at {:#x?}",
             self.cpuid,
             this_cpu_data().cpu_on_entry
         );
-        crate::device::irqchip::flush_current_guest_irqs();
+        flush_current_guest_irqs();
         unsafe {
             vmreturn(self.guest_reg() as *mut _ as usize);
         }
@@ -216,6 +219,8 @@ impl ArchCpu {
     pub fn idle(&mut self) -> ! {
         debug!("cpu {} begin to be idle", self.cpuid);
         assert!(this_cpu_id() == self.cpuid);
+        // Deactivate physical IRQs the guest still holds.
+        discard_local_guest_irqs();
         let cpu_data = this_cpu_data();
         let _lock = cpu_data.ctrl_lock.lock();
         cpu_data.vcpu.state.store(VcpuState::Stopped);
