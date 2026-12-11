@@ -16,11 +16,12 @@
 // GICv3 List register management: virtual IRQ injection, guest SGI clearing,
 // and the maintenance interrupt.
 use super::gich::{list_regs_num, read_lr, write_lr, IchLr, ICH_HCR_UIE};
+use super::lpi::pt_target_by_pintid;
 use super::pending::PENDING_VIRQS;
 use crate::arch::aarch64::sysreg::{read_sysreg, write_sysreg};
 use crate::arch::cpu::this_cpu_id;
 use crate::cpu_data::this_cpu_data;
-use crate::device::irqchip::{is_sgi, is_spi};
+use crate::device::irqchip::{is_lpi, is_sgi, is_spi};
 use bit_field::BitField;
 
 pub const MAINTENANCE_INTERRUPT: u64 = 25;
@@ -124,13 +125,41 @@ pub fn inject_irq(irq_id: usize, is_hardware: bool) -> bool {
         val |= 1 << 60; //group 1
         val |= 1 << 62; //state pending
 
-        if !is_sgi(irq_id) && is_hardware {
+        if !is_sgi(irq_id) && !is_lpi(irq_id) && is_hardware {
             val |= 1 << 61; //map hardware
             val |= (irq_id as u64) << 32; //pINTID
         }
         write_lr(free_ir as usize, val);
         return true;
     }
+}
+
+/// Deliver a physical PPI, SPI or passthrough LPI taken on this pCPU.
+pub fn handle_physical_irq(irq_id: usize) {
+    if is_lpi(irq_id) {
+        handle_passthrough_lpi(irq_id);
+    } else {
+        inject_irq(irq_id, true);
+    }
+}
+
+fn handle_passthrough_lpi(pintid: usize) {
+    let cpu = this_cpu_data();
+    let zone_id = cpu.zone.as_ref().map(|zone| zone.id());
+    let Some((_, target)) = pt_target_by_pintid(pintid) else {
+        warn!("dropping unmapped physical LPI {}", pintid);
+        return;
+    };
+    if zone_id != Some(target.zone_id) {
+        warn!(
+            "dropping LPI {} of zone {} taken on CPU{}",
+            pintid,
+            target.zone_id,
+            this_cpu_id()
+        );
+        return;
+    }
+    inject_irq(target.vintid, false);
 }
 
 pub fn clear_guest_sgi(target_cpu: usize, irq_id: usize) -> bool {
