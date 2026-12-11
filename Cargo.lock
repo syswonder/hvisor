@@ -177,6 +177,7 @@ dependencies = [
  "cfg-if",
  "cortex-a",
  "heapless",
+ "hvisor-abi",
  "lazy_static",
  "log",
  "loongArch64",

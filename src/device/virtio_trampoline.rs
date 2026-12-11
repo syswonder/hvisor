@@ -55,9 +55,7 @@ pub static VIRTIO_PCI_BRIDGE: Mutex<VirtioPCIBridge> = Mutex::new(VirtioPCIBridg
 pub static VIRTIO_BRIDGE: VirtioBridgeController = VirtioBridgeController::new();
 
 const QUEUE_NOTIFY: usize = 0x50;
-pub const MAX_REQ: u32 = 32;
-pub const MAX_DEVS: usize = 128; // Attention: The max virtio-dev number for vm is 128.
-pub const MAX_CPUS: usize = 32;
+pub use hvisor_abi::{HvisorDeviceReq, MAX_CPUS, MAX_DEVS, MAX_REQ};
 pub const MAX_VQ: usize = 16;
 const MAX_PCI_CONFIG_REQ: usize = 4;
 const MAX_PCI_CONFIG_RES: usize = 4;
@@ -792,43 +790,28 @@ impl Debug for VirtioBridge {
     }
 }
 
-/// Hvisor device requests
-#[repr(C)]
-#[derive(Debug)]
-struct HvisorDeviceReq {
-    src_cpu: u64,
-    address: u64,
-    size: u64,
-    value: u64,
-    src_zone: u32,
-    is_write: u8,
-    need_interrupt: u8,
-    _padding: u16,
-}
-
-impl HvisorDeviceReq {
-    fn new(
-        src_cpu: u64,
-        address: u64,
-        size: u64,
-        value: u64,
-        src_zone: u32,
-        is_write: bool,
-        need_interrupt: u8,
-    ) -> Self {
-        let is_write = if is_write { 1 } else { 0 };
-        Self {
-            src_cpu,
-            address,
-            size,
-            value,
-            src_zone,
-            is_write,
-            need_interrupt,
-            _padding: 0,
-        }
-    }
-}
+// Guarantee the volatile MMIO view matches the shared hvisor_abi::HvVirtioBridge layout.
+const _: () = {
+    use core::mem::offset_of;
+    assert!(size_of::<HvisorDeviceReqVolatile>() == size_of::<HvisorDeviceReq>());
+    assert!(size_of::<HvisorDeviceResVolatile>() == size_of::<hvisor_abi::HvisorDeviceRes>());
+    assert!(size_of::<VirtioBridge>() == size_of::<hvisor_abi::HvVirtioBridge>());
+    assert!(offset_of!(VirtioBridge, req_list) == offset_of!(hvisor_abi::HvVirtioBridge, req_list));
+    assert!(offset_of!(VirtioBridge, res_list) == offset_of!(hvisor_abi::HvVirtioBridge, res_list));
+    assert!(
+        offset_of!(VirtioBridge, cfg_flags) == offset_of!(hvisor_abi::HvVirtioBridge, cfg_flags)
+    );
+    assert!(
+        offset_of!(VirtioBridge, cfg_values) == offset_of!(hvisor_abi::HvVirtioBridge, cfg_values)
+    );
+    assert!(
+        offset_of!(VirtioBridge, _mmio_addrs) == offset_of!(hvisor_abi::HvVirtioBridge, mmio_addrs)
+    );
+    assert!(
+        offset_of!(VirtioBridge, need_wakeup)
+            == offset_of!(hvisor_abi::HvVirtioBridge, need_wakeup)
+    );
+};
 
 #[repr(C)]
 struct HvisorDeviceReqVolatile {
