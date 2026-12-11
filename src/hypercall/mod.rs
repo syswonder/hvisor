@@ -391,7 +391,6 @@ impl<'a> HyperCall<'a> {
 
         // wait all zone's cpus shutdown (Stopped only: includes Blocked / Ready / Running)
         while zone_w.cpu_set().iter().any(|cpu_id| {
-            let _lock = get_cpu_data(cpu_id).ctrl_lock.lock();
             let not_stopped = !get_cpu_data(cpu_id).vcpu.state.is_stopped();
             count += 1;
             if count > MAX_WAIT_TIMES {
