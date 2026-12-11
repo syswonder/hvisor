@@ -29,7 +29,7 @@ typedef struct {
     __u16 dtype;
     __u16 num_of_vq;
     struct virtio_pci_owner owner;
-    struct virtqueue_info queues[MAX_VQ];
+    struct hvisor_virtio_pci_queue_info queues[MAX_VQ];
     union {
         UserspacePciBlkDev blk;
     } backend;

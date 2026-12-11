@@ -15,6 +15,7 @@
 #include <linux/slab.h>
 #include <linux/string.h>
 #include <linux/virtio_blk.h>
+#include <linux/virtio_ring.h>
 
 #include "virtio_pci_backend.h"
 #include "virtio_pci_blk_backend.h"
@@ -284,7 +285,7 @@ void hvisor_virtio_pci_blk_close_dev(__u16 dev_id) {
 
 void hvisor_virtio_pci_blk_handler(__u16 dev_id,
                                    const struct virtio_pci_owner *owner,
-                                   struct virtqueue_info *vq, int queue_id) {
+                                   struct hvisor_virtio_pci_queue_info *vq, int queue_id) {
     struct hvisor_virtio_pci_blk_dev *blk;
     struct virtq_desc *desc;
     struct virtq_avail *avail;

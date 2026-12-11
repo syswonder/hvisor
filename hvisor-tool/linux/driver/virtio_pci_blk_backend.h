@@ -8,6 +8,6 @@ int hvisor_virtio_pci_blk_init_dev(__u16 dev_id);
 void hvisor_virtio_pci_blk_close_dev(__u16 dev_id);
 void hvisor_virtio_pci_blk_handler(__u16 dev_id,
                                    const struct virtio_pci_owner *owner,
-                                   struct virtqueue_info *vq, int queue_id);
+                                   struct hvisor_virtio_pci_queue_info *vq, int queue_id);
 
 #endif /* __HVISOR_VIRTIO_PCI_BLK_BACKEND_H */

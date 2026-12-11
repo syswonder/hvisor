@@ -34,7 +34,7 @@ struct virtio_pci_dev {
     struct virtio_pci_owner owner;
     __u16 dtype;
     __u16 num_of_vq;
-    struct virtqueue_info vqs[MAX_VQ];
+    struct hvisor_virtio_pci_queue_info vqs[MAX_VQ];
 };
 
 static struct virtio_pci_bridge *virtio_pci_bridge;
@@ -278,13 +278,13 @@ void *hvisor_virtio_pci_map_ram(const struct virtio_pci_owner *owner, __u64 ipa,
     return memremap(query.pa, access_len, MEMREMAP_WB);
 }
 
-static bool virtio_pci_queue_valid(const struct virtqueue_info *queue) {
+static bool virtio_pci_queue_valid(const struct hvisor_virtio_pci_queue_info *queue) {
     return is_power_of_2(queue->queue_size) && queue->queue_size <= U16_MAX &&
            IS_ALIGNED(queue->desc_area, 16) &&
            IS_ALIGNED(queue->avail_area, 2) && IS_ALIGNED(queue->used_area, 4);
 }
 
-static void virtio_pci_unmap_queue(struct virtqueue_info *queue) {
+static void virtio_pci_unmap_queue(struct hvisor_virtio_pci_queue_info *queue) {
     if (queue->desc_area)
         memunmap((void *)(uintptr_t)queue->desc_area);
     if (queue->avail_area)
@@ -294,8 +294,8 @@ static void virtio_pci_unmap_queue(struct virtqueue_info *queue) {
 }
 
 static int virtio_pci_map_queue(const struct virtio_pci_owner *owner,
-                                const struct virtqueue_info *guest,
-                                struct virtqueue_info *queue) {
+                                const struct hvisor_virtio_pci_queue_info *guest,
+                                struct hvisor_virtio_pci_queue_info *queue) {
     __u64 size = guest->queue_size;
 
     if (!virtio_pci_queue_valid(guest))
@@ -305,7 +305,7 @@ static int virtio_pci_map_queue(const struct virtio_pci_owner *owner,
     size_t avail_len = virtio_avail_ring_size(size);
     size_t used_len = virtio_used_ring_size(size);
 
-    *queue = (struct virtqueue_info){
+    *queue = (struct hvisor_virtio_pci_queue_info){
         .queue_size = size,
         .desc_area = (__u64)hvisor_virtio_pci_map_ram(owner, guest->desc_area,
                                                       desc_len, desc_len),
@@ -343,7 +343,7 @@ static int create_virtio_pci_dev(const struct virtio_pci_config_req *request) {
         return -ENOSPC;
 
     for (i = 0; i < info->num_of_queues; i++) {
-        struct virtqueue_info mapped;
+        struct hvisor_virtio_pci_queue_info mapped;
 
         ret = virtio_pci_map_queue(&owner, &info->vqs[i], &mapped);
         if (ret)
@@ -365,7 +365,7 @@ static int create_virtio_pci_dev(const struct virtio_pci_config_req *request) {
 }
 
 static void virtio_rng_handler(const struct virtio_pci_owner *owner,
-                               struct virtqueue_info *vq) {
+                               struct hvisor_virtio_pci_queue_info *vq) {
     __u16 queue_size = (__u16)vq->queue_size;
     struct virtq_desc *desc = (struct virtq_desc *)(uintptr_t)vq->desc_area;
     struct virtq_avail *avail = (struct virtq_avail *)(uintptr_t)vq->avail_area;
@@ -499,7 +499,7 @@ static bool virtio_pci_process_data(void) {
         __u64 queue_id = info->queue_id;
         __u32 cpu_id = info->cpu_id;
         struct virtio_pci_dev *dev;
-        struct virtqueue_info queue;
+        struct hvisor_virtio_pci_queue_info queue;
         int ret = -EINVAL;
 
         if (dev_idx >= MAX_VIRTPCI_DEV)

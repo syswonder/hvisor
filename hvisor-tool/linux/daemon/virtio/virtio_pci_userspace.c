@@ -72,7 +72,7 @@ int userspace_pci_translate_addr(const struct virtio_pci_owner *owner,
 }
 
 static int map_userspace_pci_queue(const struct virtio_pci_owner *owner,
-                                   const struct virtqueue_info *guest,
+                                   const struct hvisor_virtio_pci_queue_info *guest,
                                    UserspacePciVirtQueue *queue) {
     const uint64_t size = guest->queue_size;
     void *desc, *avail, *used;

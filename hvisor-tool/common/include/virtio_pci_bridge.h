@@ -73,7 +73,7 @@ enum virtio_pci_device_type {
     VIRTIO_PCI_RNG = 4,
 };
 
-struct virtqueue_info {
+struct hvisor_virtio_pci_queue_info {
     __u64 desc_area;
     __u64 avail_area;
     __u64 used_area;
@@ -86,7 +86,7 @@ struct virtio_pci_config_info {
     __u16 num_of_queues;
     __u16 dtype;
     __u16 padding;
-    struct virtqueue_info vqs[MAX_VQ];
+    struct hvisor_virtio_pci_queue_info vqs[MAX_VQ];
 };
 
 struct virtio_pci_config_req {
