@@ -143,6 +143,7 @@ if [ "${ARCH}" != "x86_64" ]; then
 fi
 
 cp "${ZONE1_BOOT_SCRIPT}" "${ROOTFS_DIR}/root/"
+cp "${WORKSPACE_ROOT}/jenkins/check_serial.sh" "${ROOTFS_DIR}/root/"
 if [ -f "${ZONE1_ASTERINAS_BOOT_SCRIPT}" ]; then
     cp "${ZONE1_ASTERINAS_BOOT_SCRIPT}" "${ROOTFS_DIR}/root/"
 fi

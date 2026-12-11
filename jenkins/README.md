@@ -26,8 +26,9 @@ flowchart TD
     TOOL --> MODE{Test mode}
     MODE -->|QEMU| QEMU[Prepare rootfs and run ci_runner]
     MODE -->|Board| BOARD[TFTP, U-Boot, Zone0, network and Zone1]
-    QEMU --> LOG
-    BOARD --> LOG
+    QEMU --> CONSOLE[Check console severity]
+    BOARD --> CONSOLE
+    CONSOLE --> LOG
     BUILD -. Failure .-> LOG
     TOOL -. Failure .-> LOG
     LOG --> CHECK[Publish independent BID check and release slot]
@@ -138,3 +139,25 @@ check inventory, memory hysteresis and timeout, failure/abort, resource
 observation and reviewed profile selection. The CLI lifecycle test feeds a
 fixed Linux memory sample on any host that supports `flock`. Board and QEMU
 verification still runs on the Jenkins node.
+
+## Zone 1 console and log checks
+
+Use `tests.cases` in `ci.yaml` to select the existing test cases for a BID.
+The platform's `scripts/boot_zone1.sh` (or its existing test variant) still
+brings up the guest. The runner identifies the new VirtIO PTY from Zone 0,
+then uses `check_serial.sh --relay` to send commands and collect their output
+through the same terminal connection as Zone 0. `tests.zone1_commands` adds
+single-line shell commands for that BID. `tests.zone1_name` defaults to
+`linux2`, and `tests.zone1_boot_timeout` controls the shell readiness wait.
+Use `tests.zone1_char_delay` only for a guest that needs paced input, as in
+the Asterinas entry.
+
+Each runtime BID records its Zone 0 and Zone 1 console output in
+`logs/<arch>__<board>.log`. Jenkins runs the **Check console log** stage after
+the test runner exits and archives the log even when the tests or check fail.
+The check reports WARN lines and fails on ERROR, CRIT, kernel panic, Oops
+or BUG markers. Run the same check on an archived log from its workspace:
+
+```sh
+python3 jenkins/check_log_severity.py --bid aarch64/qemu-gicv3
+```

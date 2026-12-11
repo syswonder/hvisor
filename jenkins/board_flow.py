@@ -9,15 +9,14 @@ import shlex
 import subprocess
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
 from terminal import Terminal, TerminalCommandError, TerminalTimeoutError
 
 ZONE0_READY_PATTERN = r"root@[^\r\n]*#\s?|(?:\r?\n)#\s*(?:\r?\n|$)"
-ZONE1_INNER_PROMPT_TIMEOUT = 60.0
-ZONE1_PTS_PATTERN = r"/dev/pts/\d+"
 GUNZIP_ARTIFACTS = {"hvisor.gz": "hvisor"}
 SPLIT_PART_RE = re.compile(r"^(.+)\.part\.[a-z]{2}$")
 BOARD_PUBKEY_LINE = re.compile(r"^ssh-(?:ed25519|rsa)\s+\S+")
@@ -35,6 +34,7 @@ LOGIN_TOOLS_DEFAULT = [
     "wc",
     "mkdir",
     "timeout",
+    "stty",
 ]
 
 
@@ -736,20 +736,31 @@ def line_timeout(line: str) -> float:
     return 120.0
 
 
-def find_zone1_pts(term: Terminal, timeout: float = 60.0) -> int:
-    """Return the newest virtio-console pts number (poll ls until it appears)."""
-    deadline = time.monotonic() + timeout
-    last_output = ""
-    while time.monotonic() < deadline:
-        _, pts_output = board_run(term, "ls -1 /dev/pts/[0-9]*", timeout=15.0)
-        last_output = pts_output
-        pts_numbers = sorted(int(m) for m in re.findall(r"/dev/pts/(\d+)", pts_output))
-        if pts_numbers:
-            return pts_numbers[-1]
-        time.sleep(1.0)
-    raise TerminalCommandError(
-        f"timed out waiting for zone1 pts device (last ls output: {last_output.strip()!r})"
-    )
+@contextmanager
+def zone1_session(cfg: dict[str, Any], term: Terminal, pts: str) -> Iterator[None]:
+    """Run Zone 1 commands through its PTY over the existing Zone 0 terminal."""
+    timeout = cfg["zone1_boot_timeout"]
+    with term.zone1_console(pts, char_delay=cfg["zone1_char_delay"]):
+        # A command receipt proves the inner shell is ready, including on
+        # images whose prompts differ or are obscured by ANSI control codes.
+        deadline = time.monotonic() + timeout
+        while (remaining := deadline - time.monotonic()) > 0:
+            try:
+                rc, _ = term.run("zone1-shell", ":", timeout=min(5, remaining))
+            except TerminalTimeoutError:
+                continue
+            if rc == 0:
+                break
+        else:
+            raise TerminalTimeoutError("Zone 1 did not respond to a shell command")
+
+        for command in cfg["zone1_commands"]:
+            rc, _ = term.run("zone1-command", command, timeout=timeout)
+            if rc != 0:
+                raise TerminalCommandError(
+                    f"Zone 1 command exited with {rc}: {command}"
+                )
+        yield
 
 
 def run_boot_script_lines(cfg: dict[str, Any], term: Terminal) -> None:
@@ -825,25 +836,21 @@ def board_zone1_stop(cfg: dict[str, Any], term: Terminal) -> None:
 
 def board_zone1_start(cfg: dict[str, Any], term: Terminal) -> int:
     work_dir = cfg["zone1_work_dir"]
-    inner_log = "/tmp/zone1_inner.log"
 
     def run_zone1() -> None:
-        board_run(term, f"cd {work_dir}", timeout=15.0)
-        board_run(term, "ls", timeout=15.0)
+        board_run_check(term, f"cd {shlex.quote(work_dir)}", timeout=15.0)
+        previous = term.pts_paths()
         run_boot_script_lines(cfg, term)
         board_zone_list_shows_running(term, str(cfg.get("zone1_name", "linux2")))
-        max_pts = find_zone1_pts(term)
-        board_run(term, f"cd {work_dir}", timeout=15.0)
-        check_rc, _ = board_run(
-            term,
-            f"./check_serial.sh /dev/pts/{max_pts} {inner_log} {int(ZONE1_INNER_PROMPT_TIMEOUT)}",
-            timeout=ZONE1_INNER_PROMPT_TIMEOUT + 30.0,
-        )
-        if check_rc != 0:
-            raise TerminalCommandError("check_serial.sh failed (no console prompt)")
-        _, inner_output = board_run(term, f"tail -c 131072 {inner_log}", timeout=30.0)
-        if inner_output:
-            save_case_log(cfg, "zone1_inner_serial.log", inner_output)
+        pts = term.wait_for_new_pty(previous, timeout=cfg["zone1_boot_timeout"])
+        offset = term.offset()
+        try:
+            with zone1_session(cfg, term, pts):
+                pass
+        finally:
+            path = logs_dir(cfg) / "zone1_inner_serial.log"
+            with path.open("a", encoding="utf-8") as log:
+                log.write(term.tail_since(offset))
 
     retry_step(
         "zone1_start",
