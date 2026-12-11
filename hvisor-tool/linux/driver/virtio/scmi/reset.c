@@ -54,7 +54,8 @@ static struct reset_control *reset_get_cached(u32 reset_id) {
     if (!np)
         return ERR_PTR(-ENODEV);
 
-    reset_cache[reset_id] = of_reset_control_get_exclusive_by_index(np, reset_id);
+    reset_cache[reset_id] =
+        of_reset_control_get_exclusive_by_index(np, reset_id);
 
     return reset_cache[reset_id];
 }

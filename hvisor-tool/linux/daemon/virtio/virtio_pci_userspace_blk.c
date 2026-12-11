@@ -105,7 +105,8 @@ static int userspace_blk_collect_chain(volatile struct virtq_desc *desc,
 }
 
 static int userspace_blk_rw(UserspacePciBlkDev *blk, struct virtq_desc *chain,
-                            int chain_len, const struct virtio_pci_owner *owner,
+                            int chain_len,
+                            const struct hvisor_zone_instance *owner,
                             const struct virtio_blk_outhdr *hdr,
                             __u32 *total_len) {
     off_t offset;

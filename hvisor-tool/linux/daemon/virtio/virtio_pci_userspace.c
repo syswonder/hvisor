@@ -39,9 +39,9 @@ uint64_t userspace_pci_le64_to_cpu(uint64_t value) {
 #endif
 }
 
-int userspace_pci_translate_addr(const struct virtio_pci_owner *owner,
+int userspace_pci_translate_addr(const struct hvisor_zone_instance *owner,
                                  __u64 ipa, size_t len, void **mapped_ptr) {
-    struct virtio_pci_ram_request query = {
+    struct hvisor_zone_ram_request query = {
         .owner = *owner,
         .ipa = ipa,
         .len = len,
@@ -50,10 +50,9 @@ int userspace_pci_translate_addr(const struct virtio_pci_owner *owner,
 
     if (owner->zone_id >= MAX_ZONES)
         return -EINVAL;
-    if (ioctl(ko_fd, HVISOR_VIRTIO_PCI_RESOLVE_RAM, &query) < 0)
+    if (ioctl(ko_fd, HVISOR_ZONE_RESOLVE_RAM, &query) < 0)
         return -errno;
 
-    pthread_mutex_lock(&ZONE_MEM_MUTEX);
     const struct zone_mem *memory = &zone_mem[owner->zone_id];
     for (size_t i = 0; i < memory->num_regions; i++) {
         const struct zone_mem_region *region = &memory->regions[i];
@@ -67,13 +66,13 @@ int userspace_pci_translate_addr(const struct virtio_pci_owner *owner,
             break;
         }
     }
-    pthread_mutex_unlock(&ZONE_MEM_MUTEX);
     return ret;
 }
 
-static int map_userspace_pci_queue(const struct virtio_pci_owner *owner,
-                                   const struct hvisor_virtio_pci_queue_info *guest,
-                                   UserspacePciVirtQueue *queue) {
+static int
+map_userspace_pci_queue(const struct hvisor_zone_instance *owner,
+                        const struct hvisor_virtio_pci_queue_info *guest,
+                        UserspacePciVirtQueue *queue) {
     const uint64_t size = guest->queue_size;
     void *desc, *avail, *used;
 
@@ -167,7 +166,7 @@ static bool reap_userspace_pci_devices(void) {
 
         if (!dev->active)
             continue;
-        int ret = ioctl(ko_fd, HVISOR_VIRTIO_PCI_OWNER_ACTIVE, &dev->owner);
+        int ret = ioctl(ko_fd, HVISOR_ZONE_OWNER_ACTIVE, &dev->owner);
         if (ret < 0)
             return false;
         if (!ret)
@@ -204,13 +203,17 @@ static int create_userspace_pci_dev(const struct virtio_pci_config_req *request,
 
     dev->owner.zone_id = info->zone_id;
     dev->owner.zone_generation = request->zone_generation;
+    pthread_mutex_lock(&ZONE_MEM_MUTEX);
     for (i = 0; i < dev->num_of_vq; i++) {
         UserspacePciVirtQueue mapped;
         ret = map_userspace_pci_queue(&dev->owner, &info->vqs[i], &mapped);
         if (ret)
-            goto err_out;
+            break;
         dev->queues[i] = info->vqs[i];
     }
+    pthread_mutex_unlock(&ZONE_MEM_MUTEX);
+    if (ret)
+        goto err_out;
 
     switch (dev->dtype) {
     case VIRTIO_PCI_BLK:
@@ -322,24 +325,24 @@ static bool handle_userspace_pci_data(void) {
             goto complete;
         }
 
+        /* The daemon can unmap zone RAM during its cleanup handshake. */
+        pthread_mutex_lock(&ZONE_MEM_MUTEX);
         ret = map_userspace_pci_queue(&dev->owner,
                                       &dev->queues[req.info.queue_id], &queue);
-        if (ret) {
-            status = -ret;
-            goto complete;
+        if (!ret) {
+            switch (dev->dtype) {
+            case VIRTIO_PCI_RNG:
+                ret = userspace_pci_rng_process_vq(&queue);
+                break;
+            case VIRTIO_PCI_BLK:
+                ret = userspace_pci_blk_process_vq(dev, &queue);
+                break;
+            default:
+                ret = -EOPNOTSUPP;
+                break;
+            }
         }
-
-        switch (dev->dtype) {
-        case VIRTIO_PCI_RNG:
-            ret = userspace_pci_rng_process_vq(&queue);
-            break;
-        case VIRTIO_PCI_BLK:
-            ret = userspace_pci_blk_process_vq(dev, &queue);
-            break;
-        default:
-            ret = -EOPNOTSUPP;
-            break;
-        }
+        pthread_mutex_unlock(&ZONE_MEM_MUTEX);
         if (ret != 0) {
             log_error("userspace pci backend: failed to process dev %u type %u "
                       "queue %u, ret=%d",

@@ -31,7 +31,7 @@
 #include "virtio_pci_blk_backend.h"
 
 struct virtio_pci_dev {
-    struct virtio_pci_owner owner;
+    struct hvisor_zone_instance owner;
     __u16 dtype;
     __u16 num_of_vq;
     struct hvisor_virtio_pci_queue_info vqs[MAX_VQ];
@@ -116,20 +116,6 @@ void hvisor_virtio_pci_end_io(struct virtio_pci_file *ctx) {
         virtio_pci_end_io();
     }
     mutex_unlock(&ctx->lock);
-}
-
-int hvisor_virtio_pci_owner_active(struct virtio_pci_owner __user *arg) {
-    struct virtio_pci_owner owner;
-    __u64 identity;
-
-    if (!virtio_pci_bridge)
-        return -ENODEV;
-    if (copy_from_user(&owner, arg, sizeof(owner)))
-        return -EFAULT;
-
-    identity = ((__u64)owner.zone_id << 32) | owner.zone_generation;
-    return hvisor_call(HVISOR_HC_VIRTIO_PCI, VIRTIO_PCI_HC_OWNER_ACTIVE,
-                       identity);
 }
 
 static bool virtio_pci_is_userspace_dtype(__u16 dtype) {
@@ -235,50 +221,21 @@ static struct virtio_pci_data_req *virtio_pci_peek_data_req(void) {
     return &virtio_pci_bridge->data_req_list[front];
 }
 
-static int virtio_pci_resolve_ram(struct virtio_pci_ram_request *query) {
-    struct virtio_pci_ram_request *shared;
-    int ret;
-
-    shared = kmemdup(query, sizeof(*shared), GFP_KERNEL);
-    if (!shared)
-        return -ENOMEM;
-
-    ret = hvisor_call(HVISOR_HC_VIRTIO_PCI, VIRTIO_PCI_HC_RESOLVE_RAM,
-                      __pa(shared));
-    if (!ret)
-        query->pa = shared->pa;
-    kfree(shared);
-    return ret;
-}
-
-int hvisor_virtio_pci_resolve_ram(struct virtio_pci_ram_request __user *arg) {
-    struct virtio_pci_ram_request query;
-    int ret;
-
-    if (!virtio_pci_bridge)
-        return -ENODEV;
-    if (copy_from_user(&query, arg, sizeof(query)))
-        return -EFAULT;
-    ret = virtio_pci_resolve_ram(&query);
-    if (ret)
-        return ret;
-    return copy_to_user(arg, &query, sizeof(query)) ? -EFAULT : 0;
-}
-
-void *hvisor_virtio_pci_map_ram(const struct virtio_pci_owner *owner, __u64 ipa,
-                                size_t dma_len, size_t access_len) {
-    struct virtio_pci_ram_request query = {
+void *hvisor_virtio_pci_map_ram(const struct hvisor_zone_instance *owner,
+                                __u64 ipa, size_t dma_len, size_t access_len) {
+    struct hvisor_zone_ram_request query = {
         .ipa = ipa,
         .len = dma_len,
         .owner = *owner,
     };
 
-    if (!access_len || access_len > dma_len || virtio_pci_resolve_ram(&query))
+    if (!access_len || access_len > dma_len || hvisor_zone_resolve_ram(&query))
         return NULL;
     return memremap(query.pa, access_len, MEMREMAP_WB);
 }
 
-static bool virtio_pci_queue_valid(const struct hvisor_virtio_pci_queue_info *queue) {
+static bool
+virtio_pci_queue_valid(const struct hvisor_virtio_pci_queue_info *queue) {
     return is_power_of_2(queue->queue_size) && queue->queue_size <= U16_MAX &&
            IS_ALIGNED(queue->desc_area, 16) &&
            IS_ALIGNED(queue->avail_area, 2) && IS_ALIGNED(queue->used_area, 4);
@@ -293,9 +250,10 @@ static void virtio_pci_unmap_queue(struct hvisor_virtio_pci_queue_info *queue) {
         memunmap((void *)(uintptr_t)queue->used_area);
 }
 
-static int virtio_pci_map_queue(const struct virtio_pci_owner *owner,
-                                const struct hvisor_virtio_pci_queue_info *guest,
-                                struct hvisor_virtio_pci_queue_info *queue) {
+static int
+virtio_pci_map_queue(const struct hvisor_zone_instance *owner,
+                     const struct hvisor_virtio_pci_queue_info *guest,
+                     struct hvisor_virtio_pci_queue_info *queue) {
     __u64 size = guest->queue_size;
 
     if (!virtio_pci_queue_valid(guest))
@@ -324,7 +282,7 @@ static int virtio_pci_map_queue(const struct virtio_pci_owner *owner,
 static int create_virtio_pci_dev(const struct virtio_pci_config_req *request) {
     const struct virtio_pci_config_info *info = &request->info;
     struct virtio_pci_dev *dev;
-    struct virtio_pci_owner owner = {
+    struct hvisor_zone_instance owner = {
         .zone_id = info->zone_id,
         .zone_generation = request->zone_generation,
     };
@@ -364,7 +322,7 @@ static int create_virtio_pci_dev(const struct virtio_pci_config_req *request) {
     return slot;
 }
 
-static void virtio_rng_handler(const struct virtio_pci_owner *owner,
+static void virtio_rng_handler(const struct hvisor_zone_instance *owner,
                                struct hvisor_virtio_pci_queue_info *vq) {
     __u16 queue_size = (__u16)vq->queue_size;
     struct virtq_desc *desc = (struct virtq_desc *)(uintptr_t)vq->desc_area;
@@ -568,38 +526,59 @@ static bool virtio_pci_io_idle(void) {
     return idle;
 }
 
-int hvisor_virtio_pci_shutdown_zone(unsigned long zone_id) {
-    unsigned int slot;
-    int ret;
-
-    if (!virtio_pci_bridge || !zone_id)
-        return hvisor_call(HVISOR_HC_SHUTDOWN_ZONE, zone_id, 0);
-
-    /* Stop admitting DMA before entering EL2 so none can run after it
-     * releases the zone's RAM. Wait here in Linux, where workers can sleep.
-     */
-    spin_lock(&virtio_pci_io_lock);
-    virtio_pci_io_paused = true;
-    spin_unlock(&virtio_pci_io_lock);
-    ret = wait_event_killable(virtio_pci_io_drained, virtio_pci_io_idle());
-    if (!ret)
-        ret = hvisor_call(HVISOR_HC_SHUTDOWN_ZONE, zone_id,
-                          HVISOR_VIRTIO_PCI_SHUTDOWN_DRAINED);
-    if (!ret) {
-        for (slot = 0; slot < MAX_VIRTPCI_DEV; slot++) {
-            if (virtpci_dev_list[slot].num_of_vq &&
-                virtpci_dev_list[slot].owner.zone_id == zone_id)
-                virtio_pci_close_dev(slot);
-        }
-    }
+void hvisor_virtio_pci_resume(void) {
+    if (!virtio_pci_bridge)
+        return;
 
     spin_lock(&virtio_pci_io_lock);
-    if (!ret)
-        virtio_pci_cleanup_epoch++;
     virtio_pci_io_paused = false;
     spin_unlock(&virtio_pci_io_lock);
     schedule_work(&virtio_pci_config_work);
     schedule_work(&virtio_pci_data_work);
+}
+
+/* The caller serializes quiesce/resume with the zone lifecycle mutex. */
+int hvisor_virtio_pci_quiesce(void) {
+    int ret;
+
+    if (!virtio_pci_bridge)
+        return 0;
+
+    spin_lock(&virtio_pci_io_lock);
+    virtio_pci_io_paused = true;
+    spin_unlock(&virtio_pci_io_lock);
+
+    ret = wait_event_killable(virtio_pci_io_drained, virtio_pci_io_idle());
+    if (ret)
+        hvisor_virtio_pci_resume();
+    return ret;
+}
+
+int hvisor_virtio_pci_reclaim_stale(void) {
+    unsigned int slot;
+    int ret = 0;
+
+    if (!virtio_pci_bridge)
+        return 0;
+
+    /* Both backends are quiesced. Slots carry an instance, not just an ID. */
+    for (slot = 0; slot < MAX_VIRTPCI_DEV; slot++) {
+        const struct virtio_pci_dev *dev = &virtpci_dev_list[slot];
+        int active;
+
+        if (!dev->num_of_vq)
+            continue;
+        active = hvisor_zone_owner_active(&dev->owner);
+        if (active < 0)
+            ret = active;
+        else if (!active)
+            virtio_pci_close_dev(slot);
+    }
+
+    /* Userspace can have stale slots even when the kernel table is empty. */
+    spin_lock(&virtio_pci_io_lock);
+    virtio_pci_cleanup_epoch++;
+    spin_unlock(&virtio_pci_io_lock);
     return ret;
 }
 

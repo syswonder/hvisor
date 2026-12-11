@@ -64,7 +64,7 @@ pub const MAX_VQ: usize = 16;
 const MAX_PCI_CONFIG_REQ: usize = 4;
 const MAX_PCI_CONFIG_RES: usize = 4;
 const MAX_PCI_DATA_REQ: usize = 32;
-pub const VIRTIO_PCI_HYPERCALL_VERSION: u16 = 2;
+pub const VIRTIO_PCI_HYPERCALL_VERSION: u16 = 3;
 
 pub const MAX_BACKOFF: usize = 1024;
 
@@ -423,16 +423,6 @@ impl VirtioPCIConfigReq {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy)]
-pub struct VirtioPCIRamRequest {
-    pub ipa: u64,
-    pub len: u64,
-    pub zone_id: u32,
-    pub zone_generation: u32,
-    pub pa: u64,
-}
-
-#[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct VirtioPCIConfigRes {
     request_id: u32,
@@ -694,7 +684,7 @@ impl VirtioPCIBridge {
             .map_err(|_| hv_err!(EINVAL, "VirtIO PCI zone ID is out of range"))?;
         let zone_generation = zone.generation();
         self.wait_for_config_slot(&zone)?;
-        if !zone.try_mark_virtio_pci() {
+        if zone.is_stopping() {
             return hv_result_err!(ENODEV, "VirtIO PCI zone is stopping");
         }
         let request_id = self.alloc_request_id();

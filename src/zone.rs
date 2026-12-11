@@ -39,8 +39,11 @@ use core::panic;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 
 static NEXT_ZONE_GENERATION: AtomicU32 = AtomicU32::new(1);
-const ZONE_STOPPING: u8 = 1;
-const ZONE_VIRTIO_PCI: u8 = 2;
+#[repr(u8)]
+enum ZoneState {
+    Running,
+    Stopping,
+}
 
 #[cfg(all(pci_init_delay, dwc_pcie))]
 use crate::config::{HvPciConfig, HvPciDevConfig, CONFIG_MAX_PCI_DEV, CONFIG_PCI_BUS_MAXNUM};
@@ -118,7 +121,7 @@ pub struct Zone {
     name: [u8; CONFIG_NAME_MAXLEN],
     id: usize,
     is_err: AtomicBool,
-    dma_lifecycle: AtomicU8,
+    state: AtomicU8,
     generation: u32,
     ram: Vec<HvConfigMemoryRegion>,
     inner: RwLock<ZoneInner>,
@@ -147,7 +150,7 @@ impl Zone {
             name: name.try_into().unwrap(),
             id: zoneid,
             is_err: AtomicBool::new(false),
-            dma_lifecycle: AtomicU8::new(0),
+            state: AtomicU8::new(ZoneState::Running as u8),
             generation: NEXT_ZONE_GENERATION.fetch_add(1, Ordering::Relaxed),
             ram: Vec::new(),
             inner: RwLock::new(ZoneInner::new()),
@@ -158,33 +161,40 @@ impl Zone {
         self.generation
     }
 
-    pub fn try_begin_shutdown(&self, pci_drained: bool) -> bool {
-        self.dma_lifecycle
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
-                (pci_drained || state & ZONE_VIRTIO_PCI == 0).then_some(state | ZONE_STOPPING)
-            })
+    /// Only the caller that transitions the zone may tear it down.
+    pub fn begin_stop(&self) -> bool {
+        self.state
+            .compare_exchange(
+                ZoneState::Running as u8,
+                ZoneState::Stopping as u8,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
             .is_ok()
     }
 
-    #[cfg(target_arch = "aarch64")]
-    pub fn power_off_needs_backend_cleanup(&self) -> bool {
-        self.dma_lifecycle.fetch_or(ZONE_STOPPING, Ordering::AcqRel) & ZONE_VIRTIO_PCI != 0
+    pub fn cancel_stop(&self) {
+        self.state
+            .store(ZoneState::Running as u8, Ordering::Release);
     }
 
     pub fn is_stopping(&self) -> bool {
-        self.dma_lifecycle.load(Ordering::Acquire) & ZONE_STOPPING != 0
+        self.state.load(Ordering::Acquire) == ZoneState::Stopping as u8
     }
 
-    pub fn accepts_virtio_pci_interrupts(&self) -> bool {
-        self.dma_lifecycle.load(Ordering::Acquire) == ZONE_VIRTIO_PCI
-    }
+    pub fn release_devices(&self) {
+        #[cfg(viommu)]
+        crate::device::iommu::viommu_remove(self.id);
+        crate::device::virtio_trampoline::VIRTIO_PCI_BRIDGE
+            .lock()
+            .forget_zone_requests(self.generation);
 
-    pub fn try_mark_virtio_pci(&self) -> bool {
-        self.dma_lifecycle
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
-                (state & ZONE_STOPPING == 0).then_some(state | ZONE_VIRTIO_PCI)
-            })
-            .is_ok()
+        let pci_list = crate::pci::pci_config::GLOBAL_PCIE_LIST.lock();
+        for (_, dev) in pci_list.iter() {
+            if dev.get_zone_id() == Some(self.id as u32) {
+                dev.set_zone_id(None);
+            }
+        }
     }
 
     pub fn read(&self) -> RwLockReadGuard<'_, ZoneInner> {
@@ -972,11 +982,23 @@ pub fn find_zone(zone_id: usize) -> Option<Arc<Zone>> {
         .cloned()
 }
 
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct ZoneRamRequest {
+    pub ipa: u64,
+    pub len: u64,
+    pub zone_id: u32,
+    pub zone_generation: u32,
+    pub pa: u64,
+}
+
+/// An instance retains its backend resources until teardown removes it.
 pub fn zone_instance_active(zone_id: usize, generation: u32) -> bool {
     zone_id != 0
-        && ZONE_LIST.read().iter().any(|zone| {
-            zone.id() == zone_id && zone.generation() == generation && !zone.is_stopping()
-        })
+        && ZONE_LIST
+            .read()
+            .iter()
+            .any(|zone| zone.id() == zone_id && zone.generation() == generation)
 }
 
 /// Resolve a contiguous guest IPA range against the RAM assigned at zone creation.

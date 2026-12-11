@@ -100,7 +100,7 @@ static int virtio_pci_blk_collect_chain(struct virtq_desc *desc, __u16 head,
 
 static int virtio_pci_blk_rw(struct hvisor_virtio_pci_blk_dev *blk,
                              struct virtq_desc *chain, int chain_len,
-                             const struct virtio_pci_owner *owner,
+                             const struct hvisor_zone_instance *owner,
                              struct virtio_blk_outhdr *hdr, u32 *total_len) {
     const u64 sector = le64_to_cpu(hdr->sector);
     const u64 capacity = blk->capacity_sectors * HVISOR_VIRTIO_BLK_SECTOR_SIZE;
@@ -140,7 +140,7 @@ static int virtio_pci_blk_rw(struct hvisor_virtio_pci_blk_dev *blk,
 }
 
 static void virtio_pci_blk_handle_one(struct hvisor_virtio_pci_blk_dev *blk,
-                                      const struct virtio_pci_owner *owner,
+                                      const struct hvisor_zone_instance *owner,
                                       struct virtq_desc *desc,
                                       struct virtq_avail *avail,
                                       struct virtq_used *used, __u16 avail_slot,
@@ -284,8 +284,9 @@ void hvisor_virtio_pci_blk_close_dev(__u16 dev_id) {
 }
 
 void hvisor_virtio_pci_blk_handler(__u16 dev_id,
-                                   const struct virtio_pci_owner *owner,
-                                   struct hvisor_virtio_pci_queue_info *vq, int queue_id) {
+                                   const struct hvisor_zone_instance *owner,
+                                   struct hvisor_virtio_pci_queue_info *vq,
+                                   int queue_id) {
     struct hvisor_virtio_pci_blk_dev *blk;
     struct virtq_desc *desc;
     struct virtq_avail *avail;

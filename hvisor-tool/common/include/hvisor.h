@@ -91,6 +91,26 @@ struct hvisor_load_image_args {
 };
 #define HVISOR_LOAD_IMAGE _IOW(1, 8, struct hvisor_load_image_args)
 
+struct hvisor_zone_instance {
+    __u32 zone_id;
+    __u32 zone_generation;
+};
+
+struct hvisor_zone_ram_request {
+    __u64 ipa;
+    __u64 len;
+    struct hvisor_zone_instance owner;
+    __u64 pa;
+};
+
+#define HVISOR_ZONE_RESOLVE_RAM _IOWR(1, 14, struct hvisor_zone_ram_request)
+#define HVISOR_ZONE_OWNER_ACTIVE _IOW(1, 17, struct hvisor_zone_instance)
+
+#ifdef __KERNEL__
+int hvisor_zone_owner_active(const struct hvisor_zone_instance *owner);
+int hvisor_zone_resolve_ram(struct hvisor_zone_ram_request *query);
+#endif
+
 #define HVISOR_HC_INIT_VIRTIO 0
 #define HVISOR_HC_FINISH_REQ 1
 #define HVISOR_HC_START_ZONE 2
@@ -99,6 +119,8 @@ struct hvisor_load_image_args {
 #define HVISOR_HC_CONFIG_CHECK 6
 #define HVISOR_HC_SET_BOOT_MODE 8
 #define HVISOR_HC_GET_ECAM_BASE 9
+#define HVISOR_HC_ZONE_RESOLVE_RAM 12
+#define HVISOR_HC_ZONE_OWNER_ACTIVE 13
 
 #ifdef X86_64
 

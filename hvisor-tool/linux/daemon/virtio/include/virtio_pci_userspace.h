@@ -8,13 +8,14 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "hvisor.h"
 #include "virtio_pci_bridge.h"
 
 typedef struct {
     volatile struct virtq_desc *desc;
     volatile struct virtq_avail *avail;
     volatile struct virtq_used *used;
-    const struct virtio_pci_owner *owner;
+    const struct hvisor_zone_instance *owner;
     __u16 queue_size;
 } UserspacePciVirtQueue;
 
@@ -28,7 +29,7 @@ typedef struct {
     bool active;
     __u16 dtype;
     __u16 num_of_vq;
-    struct virtio_pci_owner owner;
+    struct hvisor_zone_instance owner;
     struct hvisor_virtio_pci_queue_info queues[MAX_VQ];
     union {
         UserspacePciBlkDev blk;
@@ -37,7 +38,8 @@ typedef struct {
 
 uint32_t userspace_pci_le32_to_cpu(uint32_t value);
 uint64_t userspace_pci_le64_to_cpu(uint64_t value);
-int userspace_pci_translate_addr(const struct virtio_pci_owner *owner,
+/* Hold ZONE_MEM_MUTEX until the returned mapping is no longer in use. */
+int userspace_pci_translate_addr(const struct hvisor_zone_instance *owner,
                                  __u64 ipa, size_t len, void **mapped_ptr);
 
 int userspace_pci_rng_init_dev(UserspacePciDev *dev,

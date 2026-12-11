@@ -214,12 +214,12 @@ impl ArchCpu {
     }
 
     pub fn idle(&mut self) -> ! {
+        self.idle_with(|| {})
+    }
+
+    pub fn idle_with(&mut self, on_stopped: impl FnOnce()) -> ! {
         debug!("cpu {} begin to be idle", self.cpuid);
         assert!(this_cpu_id() == self.cpuid);
-        let cpu_data = this_cpu_data();
-        let _lock = cpu_data.ctrl_lock.lock();
-        cpu_data.vcpu.state.store(VcpuState::Stopped);
-        drop(_lock);
 
         // reset current cpu -> pc = 0x0 (wfi)
         PARKING_MEMORY_SET.call_once(|| {
@@ -241,11 +241,16 @@ impl ArchCpu {
             gpm
         });
         self.reset(0, this_cpu_data().dtb_ipa);
-        unsafe {
-            PARKING_MEMORY_SET.get().unwrap().activate();
-            info!("cpu {} start parking", self.cpuid);
-            vmreturn(self.guest_reg() as *mut _ as usize);
-        }
+        unsafe { PARKING_MEMORY_SET.get().unwrap().activate() };
+
+        let cpu_data = this_cpu_data();
+        let lock = cpu_data.ctrl_lock.lock();
+        cpu_data.vcpu.state.store(VcpuState::Stopped);
+        drop(lock);
+        on_stopped();
+
+        info!("cpu {} start parking", self.cpuid);
+        unsafe { vmreturn(self.guest_reg() as *mut _ as usize) }
     }
 }
 

@@ -39,7 +39,7 @@ pub fn activate_msix() {
         }
         cpu.zone
             .as_ref()
-            .filter(|zone| zone.accepts_virtio_pci_interrupts())
+            .filter(|zone| !zone.is_stopping())
             .cloned()
     };
     let Some(zone) = zone else {
