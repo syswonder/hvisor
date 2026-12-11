@@ -34,6 +34,7 @@
 
 #include "hvisor.h"
 #include "virtio/scmi/server.h"
+#include "virtio_pci_backend.h"
 #include "zone_config.h"
 
 extern bool __clk_is_enabled(const struct clk *clk);
@@ -59,6 +60,7 @@ extern int reset_control_deassert(struct reset_control *rstc);
 extern struct reset_control *get_reset_domain_by_id(unsigned int reset_id);
 
 struct virtio_bridge *virtio_bridge;
+static DEFINE_MUTEX(hvisor_zone_lifecycle_lock);
 int virtio_irq = -1;
 static struct task_struct *task = NULL;
 struct eventfd_ctx *virtio_irq_ctx = NULL;
@@ -135,6 +137,18 @@ static int flush_cache_mapped(void *vaddr, __u64 size) {
     return 0;
 }
 
+/* Quiesce before reusing RAM, even when userspace owns all PCI devices. */
+static int hvisor_prepare_zone_ram(void) {
+    int ret = hvisor_virtio_pci_quiesce();
+
+    if (ret)
+        return ret;
+    ret = hvisor_virtio_pci_reclaim_stale();
+    if (ret)
+        hvisor_virtio_pci_resume();
+    return ret;
+}
+
 static int hvisor_load_image(struct hvisor_load_image_args __user *arg) {
     struct hvisor_load_image_args kargs;
     void *vaddr = NULL;
@@ -166,6 +180,10 @@ static int hvisor_load_image(struct hvisor_load_image_args __user *arg) {
         return -ENOMEM;
     }
 
+    ret = hvisor_prepare_zone_ram();
+    if (ret)
+        goto unmap;
+
     dst = (char *)vaddr + page_offs;
     if (copy_from_user(dst, u64_to_user_ptr(kargs.user_buffer), kargs.size)) {
         ret = -EFAULT;
@@ -181,6 +199,8 @@ static int hvisor_load_image(struct hvisor_load_image_args __user *arg) {
     flush_icache_range((unsigned long)dst, (unsigned long)dst + kargs.size);
 
 out:
+    hvisor_virtio_pci_resume();
+unmap:
     memunmap(vaddr);
     return ret;
 }
@@ -229,6 +249,11 @@ static int hvisor_zone_start(zone_config_t __user *arg) {
         return -EFAULT;
     }
 
+    /* The image can already be in RAM, with no LOAD_IMAGE ioctl. */
+    err = hvisor_prepare_zone_ram();
+    if (err)
+        goto free_config;
+
     /*
      * A zone may only be started when no instance of it is alive.  If it is
      * absent from the zone list, any SCMI accounting still attached to its id
@@ -243,6 +268,8 @@ static int hvisor_zone_start(zone_config_t __user *arg) {
     err = hvisor_call(HVISOR_HC_START_ZONE, __pa(zone_config),
                       sizeof(zone_config_t));
     mutex_unlock(&scmi_lifecycle_lock);
+    hvisor_virtio_pci_resume();
+free_config:
     kfree(zone_config);
     return err;
 }
@@ -368,6 +395,78 @@ out:
     return ret;
 }
 
+int hvisor_zone_owner_active(const struct hvisor_zone_instance *owner) {
+    return hvisor_call(HVISOR_HC_ZONE_OWNER_ACTIVE, owner->zone_id,
+                       owner->zone_generation);
+}
+
+static int
+hvisor_zone_owner_active_ioctl(struct hvisor_zone_instance __user *arg) {
+    struct hvisor_zone_instance owner;
+
+    if (copy_from_user(&owner, arg, sizeof(owner)))
+        return -EFAULT;
+    return hvisor_zone_owner_active(&owner);
+}
+
+int hvisor_zone_resolve_ram(struct hvisor_zone_ram_request *query) {
+    struct hvisor_zone_ram_request *shared;
+    int ret;
+
+    shared = kmemdup(query, sizeof(*shared), GFP_KERNEL);
+    if (!shared)
+        return -ENOMEM;
+
+    shared->pa = U64_MAX;
+    ret = hvisor_call(HVISOR_HC_ZONE_RESOLVE_RAM, __pa(shared), 0);
+    if (!ret) {
+        if (shared->pa == U64_MAX)
+            ret = -EOPNOTSUPP;
+        else
+            query->pa = shared->pa;
+    }
+    kfree(shared);
+    return ret;
+}
+
+static int
+hvisor_zone_resolve_ram_ioctl(struct hvisor_zone_ram_request __user *arg) {
+    struct hvisor_zone_ram_request query;
+    int ret;
+
+    if (copy_from_user(&query, arg, sizeof(query)))
+        return -EFAULT;
+    ret = hvisor_zone_resolve_ram(&query);
+    if (ret)
+        return ret;
+    return copy_to_user(arg, &query, sizeof(query)) ? -EFAULT : 0;
+}
+
+static int hvisor_zone_shutdown(unsigned long zone_id) {
+    int ret;
+    int released = 0;
+
+    if (!zone_id)
+        return -EINVAL;
+
+    ret = hvisor_virtio_pci_quiesce();
+    if (ret)
+        return ret;
+
+    mutex_lock(&scmi_lifecycle_lock);
+    ret = hvisor_call(HVISOR_HC_SHUTDOWN_ZONE, zone_id, 0);
+    if (!ret && hvisor_virtio_pci_reclaim_stale())
+        pr_warn("hvisor.ko: failed to reclaim some VirtIO PCI devices\n");
+    if (zone_id < MAX_ZONES &&
+        (ret == 0 || !hvisor_zone_is_alive((u32)zone_id)))
+        released = scmi_release_zone((u32)zone_id);
+    if (ret == -EINVAL && released > 0)
+        ret = 0;
+    mutex_unlock(&scmi_lifecycle_lock);
+    hvisor_virtio_pci_resume();
+    return ret;
+}
+
 static long hvisor_ioctl(struct file *file, unsigned int ioctl,
                          unsigned long arg) {
     int err = 0;
@@ -377,24 +476,18 @@ static long hvisor_ioctl(struct file *file, unsigned int ioctl,
         task = get_current(); // get hvisor user process
         break;
     case HVISOR_ZONE_START:
+        mutex_lock(&hvisor_zone_lifecycle_lock);
         err = hvisor_zone_start((zone_config_t __user *)arg);
+        mutex_unlock(&hvisor_zone_lifecycle_lock);
         break;
     case HVISOR_SET_BOOT_MODE:
         err = hvisor_set_boot_mode((struct hv_zone_boot_mode __user *)arg);
         break;
-    case HVISOR_ZONE_SHUTDOWN: {
-        int released = 0;
-
-        mutex_lock(&scmi_lifecycle_lock);
-        err = hvisor_call(HVISOR_HC_SHUTDOWN_ZONE, arg, 0);
-        if (arg > 0 && arg < MAX_ZONES &&
-            (err == 0 || !hvisor_zone_is_alive((u32)arg)))
-            released = scmi_release_zone((u32)arg);
-        if (err == -EINVAL && released > 0)
-            err = 0;
-        mutex_unlock(&scmi_lifecycle_lock);
+    case HVISOR_ZONE_SHUTDOWN:
+        mutex_lock(&hvisor_zone_lifecycle_lock);
+        err = hvisor_zone_shutdown(arg);
+        mutex_unlock(&hvisor_zone_lifecycle_lock);
         break;
-    }
     case HVISOR_ZONE_LIST:
         err = hvisor_zone_list((zone_list_args_t __user *)arg);
         break;
@@ -419,7 +512,32 @@ static long hvisor_ioctl(struct file *file, unsigned int ioctl,
         break;
     }
     case HVISOR_LOAD_IMAGE:
+        mutex_lock(&hvisor_zone_lifecycle_lock);
         err = hvisor_load_image((struct hvisor_load_image_args __user *)arg);
+        mutex_unlock(&hvisor_zone_lifecycle_lock);
+        break;
+    case HVISOR_GET_VIRTIO_PCI_INFO:
+        err = hvisor_virtio_pci_get_info(
+            (struct hvisor_virtio_pci_info __user *)arg);
+        break;
+    case HVISOR_VIRTIO_PCI_NOTIFY:
+        err = hvisor_virtio_pci_notify(
+            (struct virtio_pci_hypercall_info __user *)arg);
+        break;
+    case HVISOR_VIRTIO_PCI_BEGIN_IO:
+        err =
+            hvisor_virtio_pci_begin_io(file->private_data, (__u32 __user *)arg);
+        break;
+    case HVISOR_VIRTIO_PCI_END_IO:
+        hvisor_virtio_pci_end_io(file->private_data);
+        break;
+    case HVISOR_ZONE_OWNER_ACTIVE:
+        err = hvisor_zone_owner_active_ioctl(
+            (struct hvisor_zone_instance __user *)arg);
+        break;
+    case HVISOR_ZONE_RESOLVE_RAM:
+        err = hvisor_zone_resolve_ram_ioctl(
+            (struct hvisor_zone_ram_request __user *)arg);
         break;
     case HVISOR_SCMI_CLOCK_IOCTL:
         mutex_lock(&scmi_lifecycle_lock);
@@ -481,8 +599,28 @@ static int hvisor_map(struct file *filp, struct vm_area_struct *vma) {
     return 0;
 }
 
+static int hvisor_open(struct inode *inode, struct file *file) {
+    struct virtio_pci_file *ctx = kzalloc(sizeof(*ctx), GFP_KERNEL);
+
+    if (!ctx)
+        return -ENOMEM;
+    mutex_init(&ctx->lock);
+    file->private_data = ctx;
+    return 0;
+}
+
+static int hvisor_release(struct inode *inode, struct file *file) {
+    struct virtio_pci_file *ctx = file->private_data;
+
+    hvisor_virtio_pci_end_io(ctx);
+    kfree(ctx);
+    return 0;
+}
+
 static const struct file_operations hvisor_fops = {
     .owner = THIS_MODULE,
+    .open = hvisor_open,
+    .release = hvisor_release,
     .unlocked_ioctl = hvisor_ioctl,
     .compat_ioctl = hvisor_ioctl,
     .mmap = hvisor_map,
@@ -600,6 +738,11 @@ static int __init hvisor_init(void) {
     if (err)
         goto err_out;
 #endif /* X86_64 */
+    err = hvisor_virtio_pci_init();
+    if (err) {
+        free_irq(virtio_irq, &hvisor_misc_dev);
+        goto err_misc;
+    }
     pr_info("hvisor init done!!!\n");
     return 0;
 
@@ -620,6 +763,7 @@ err_misc:
 ** Module Exit function
 */
 static void __exit hvisor_exit(void) {
+    hvisor_virtio_pci_exit();
     if (virtio_irq != -1)
         free_irq(virtio_irq, &hvisor_misc_dev);
     if (virtio_irq_ctx)

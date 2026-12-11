@@ -22,9 +22,10 @@ use crate::arch::sysreg::smc_call;
 use crate::zone::zone_error;
 use crate::{
     arch::{cpu::mpidr_to_cpuid, ipi, sysreg::read_sysreg},
-    cpu_data::{get_cpu_data, this_cpu_data, this_zone, VcpuState},
+    consts::INVALID_ADDRESS,
+    cpu_data::{get_cpu_data, this_cpu_data, this_zone, wait_for_cpu_stop, VcpuState},
     device::irqchip::gic_handle_irq,
-    event::{send_event, IPI_EVENT_SHUTDOWN, IPI_EVENT_WAKEUP},
+    event::{clear_events, send_event, IPI_EVENT_SHUTDOWN, IPI_EVENT_WAKEUP},
     hypercall::{HyperCall, SGI_IPI_ID},
     memory::{mmio_handle_access, MMIOAccess},
     zone::{is_this_root_zone, remove_zone},
@@ -431,6 +432,10 @@ fn psci_emulate_cpu_on(regs: &mut GeneralRegisters) -> u64 {
     let target_data = get_cpu_data(cpu as _);
     let _lock = target_data.ctrl_lock.lock();
 
+    if this_zone().is_stopping() {
+        return i64::from(smccc::psci::error::Error::Denied) as u64;
+    }
+
     if target_data.vcpu.state.is_stopped() {
         target_data.cpu_on_entry = regs.usr[2] as _;
         target_data.vcpu.clear_irq_state();
@@ -443,6 +448,68 @@ fn psci_emulate_cpu_on(regs: &mut GeneralRegisters) -> u64 {
     drop(_lock);
 
     0
+}
+
+fn psci_emulate_system_off() -> u64 {
+    use smccc::psci::error::Error;
+
+    if is_this_root_zone() {
+        return match smccc::psci::system_off::<smccc::Smc>() {
+            Ok(()) => i64::from(Error::InternalFailure) as u64,
+            Err(error) => i64::from(error) as u64,
+        };
+    }
+
+    let zone = this_zone();
+    if !zone.begin_stop() {
+        // Another vCPU or the root zone is waiting for this vCPU to stop.
+        drop(zone);
+        this_cpu_data().arch_cpu.idle();
+    }
+
+    let cpu_id = this_cpu_data().id;
+    let cpus = zone.cpu_set();
+    for sibling in cpus.iter_except(cpu_id) {
+        let target = get_cpu_data(sibling);
+        let _lock = target.ctrl_lock.lock();
+        target.cpu_on_entry = INVALID_ADDRESS;
+        if !target.vcpu.state.is_stopped() {
+            send_event(sibling, SGI_IPI_ID as _, IPI_EVENT_SHUTDOWN);
+        }
+    }
+
+    for sibling in cpus.iter_except(cpu_id) {
+        if !wait_for_cpu_stop(sibling) {
+            zone.cancel_stop();
+            return i64::from(Error::InternalFailure) as u64;
+        }
+    }
+
+    #[cfg(irq_gicv3)]
+    zone.arch_irqchip_reset();
+    zone.release_devices();
+
+    for sibling in cpus.iter_except(cpu_id) {
+        let target = get_cpu_data(sibling);
+        let _lock = target.ctrl_lock.lock();
+        clear_events(sibling);
+        target.vcpu.clear_irq_state();
+        target.zone = None;
+    }
+
+    let zone_id = zone.id();
+    drop(zone);
+    this_cpu_data().arch_cpu.idle_with(|| {
+        let cpu = this_cpu_data();
+        let lock = cpu.ctrl_lock.lock();
+        clear_events(cpu.id);
+        cpu.cpu_on_entry = INVALID_ADDRESS;
+        cpu.vcpu.clear_irq_state();
+        cpu.zone = None;
+        drop(lock);
+        // Publish the removal once the calling vCPU is also parked.
+        remove_zone(zone_id);
+    });
 }
 
 fn handle_psci_smc(
@@ -489,34 +556,7 @@ fn handle_psci_smc(
                 }
             }
         }
-        PsciFnId::PSCI_SYSTEM_OFF => {
-            let zone = this_zone();
-            let zone_id = zone.id();
-            let is_root = is_this_root_zone();
-
-            for cpu_id in zone.read().cpu_set().iter_except(this_cpu_data().id) {
-                let target_cpu = get_cpu_data(cpu_id);
-                let _lock = target_cpu.ctrl_lock.lock();
-                target_cpu.vcpu.clear_irq_state();
-                target_cpu.zone = None;
-                send_event(cpu_id, SGI_IPI_ID as _, IPI_EVENT_SHUTDOWN);
-            }
-
-            {
-                let cpu_data = this_cpu_data();
-                let _lock = cpu_data.ctrl_lock.lock();
-                cpu_data.vcpu.clear_irq_state();
-                cpu_data.zone = None;
-            }
-            drop(zone);
-            remove_zone(zone_id);
-
-            if is_root {
-                smccc::psci::system_off::<smccc::Smc>().unwrap();
-            }
-
-            this_cpu_data().arch_cpu.idle();
-        }
+        PsciFnId::PSCI_SYSTEM_OFF => psci_emulate_system_off(),
 
         _ => {
             warn!("unsupported smc standard service {:#x?}", code);

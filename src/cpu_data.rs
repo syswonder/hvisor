@@ -99,6 +99,17 @@ pub fn get_cpu_data<'a>(cpu_id: usize) -> &'a mut PerCpu {
     unsafe { &mut *(cpu_data as *mut PerCpu) }
 }
 
+pub fn wait_for_cpu_stop(cpu_id: usize) -> bool {
+    for _ in 0..crate::consts::MAX_WAIT_TIMES {
+        if get_cpu_data(cpu_id).vcpu.state.is_stopped() {
+            return true;
+        }
+        core::hint::spin_loop();
+    }
+    error!("cpu {} cannot be shut down", cpu_id);
+    false
+}
+
 pub fn this_cpu_data<'a>() -> &'a mut PerCpu {
     // Note: this_cpu_id() should return logical cpu_id 0..BOARD_NCPUS
     get_cpu_data(this_cpu_id())
