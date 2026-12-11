@@ -54,26 +54,7 @@ static struct reset_control *reset_get_cached(u32 reset_id) {
     if (!np)
         return ERR_PTR(-ENODEV);
 
-/*
- * 9035073d0ef1 ("reset: convert reset core to using firmware nodes")
- * removed __of_reset_control_get in v7.1-rc1, use
- * __fwnode_reset_control_get instead.
- */
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 1, 0)
-    reset_cache[reset_id] = __fwnode_reset_control_get(
-        of_fwnode_handle(np), NULL, reset_id, RESET_CONTROL_EXCLUSIVE);
-/*
- * c84b0326d5e4 ("reset: add acquired/released state for exclusive reset
- * controls") added the 'acquired' parameter in v5.2.  Before that the
- * function had 5 arguments (no acquired).
- */
-#elif LINUX_VERSION_CODE >= KERNEL_VERSION(5, 2, 0)
-    reset_cache[reset_id] =
-        __of_reset_control_get(np, NULL, reset_id, false, false, true);
-#else
-    reset_cache[reset_id] =
-        __of_reset_control_get(np, NULL, reset_id, false, false);
-#endif
+    reset_cache[reset_id] = of_reset_control_get_exclusive_by_index(np, reset_id);
 
     return reset_cache[reset_id];
 }
