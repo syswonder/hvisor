@@ -1,33 +1,57 @@
-# CI resource governance
+# Compile checks and integration tests
 
-The PR pipeline still checks all curated BIDs in `matrixBids()` in the Jenkinsfile.
-The linter, license checker, platform configuration, in-tree hvisor-tool build,
-test cases in `ci.yaml`, GitHub Check names and per-cell logs are unchanged.
-The matrix is no longer an unrestricted fan-out: a small number of Jenkins
-workers take BIDs from a workspace-local rolling queue (standard Python,
-Linux file locks and existing Pipeline steps; no new Jenkins plugin).
-A slot is held through preparation, compilation, tests and archiving because
-QEMU's `make ci-run` can also invoke compilation.
+GitHub Actions runs **Compile** alongside Jenkins integration on PR updates.
+It discovers each `platform/<arch>/<board>/kconfig/defconfig` and runs
+`cargo check` sequentially in one workspace with two Cargo jobs. It reuses the
+per-architecture target cache and reports all failed BIDs together. Linking,
+DTB generation and packaging take place in the integration jobs that need the
+resulting files.
+
+Jenkins runs the linter, license checker, and integration jobs for the BIDs
+with a `tests` entry in `ci.yaml`. Each integration job builds in its own
+workspace and publishes its existing BID check and logs. The Asterinas test
+variant uses the same hvisor compile target as `x86_64/qemu` and runs its own
+integration tests. Adding an integration variant requires a defconfig for
+its effective `arch/board` target. Keep
+`resource_policy.json` priority entries within the enabled tests.
+
+A QEMU test can select its image preparation with `tests.prepare_method` in
+`ci.yaml`. The default `mount` uses `prepare.sh` to populate the mounted
+image. The `debugfs` method uses `prepare_ext4.sh` to update and verify a
+copy of the ext4 image without mounting it. Both methods use the platform and
+kernel directory configured for the test.
+
+The compile check can run on Linux with the toolchain from
+`rust-toolchain.toml`, Make, a host C toolchain and Python venv support.
+
+```bash
+TERM=xterm bash jenkins/compile_platforms.sh
+```
+
+Jenkins workers take integration BIDs from a workspace-local rolling queue.
+A slot covers preparation, compilation, testing, and archiving because QEMU's
+`make ci-run` can also invoke compilation.
 
 ```mermaid
 flowchart TD
-    PR[PR trigger / approved build] --> SC[Checkout exact revision]
+    PR[PR trigger / approved build] --> COMPILE[GitHub Actions serial compile checks]
+    PR --> SC[Jenkins checkout]
     SC --> LIN[Linter]
     LIN --> LIC[License checker]
     LIC --> RES[Read resources and choose profile]
-    RES --> Q[Curated 21 BID queue]
+    RES --> Q[Configured integration BID queue]
     Q --> SLOT{Slot free and memory sufficient?}
     SLOT -->|Wait| SLOT
     SLOT -->|Admit a BID| WS[Isolated cell workspace]
     WS --> BUILD[Kconfig, DTB as needed, release build]
-    BUILD --> TEST{Configured tests?}
-    TEST -->|No| LOG[Archive cell result]
-    TEST -->|Yes| TOOL[Build in-tree hvisor-tool and driver]
+    BUILD --> TOOL[Build in-tree hvisor-tool and driver]
     TOOL --> MODE{Test mode}
     MODE -->|QEMU| QEMU[Prepare rootfs and run ci_runner]
-    MODE -->|Board| BOARD[TFTP, U-Boot, Zone0, network and Zone1]
-    QEMU --> LOG
-    BOARD --> LOG
+    MODE -->|Board| LEASE[Acquire board resources]
+    LEASE --> BOARD[TFTP, U-Boot, Zone0, network and Zone1]
+    QEMU --> LOG[Archive cell result]
+    BOARD --> OFF[Close serial, power off and release resources]
+    OFF --> LOG
     BUILD -. Failure .-> LOG
     TOOL -. Failure .-> LOG
     LOG --> CHECK[Publish independent BID check and release slot]
@@ -37,20 +61,46 @@ flowchart TD
     SLOT -. Resource timeout .-> RESULTS
     WATCH[Foreground resource monitor] -. Observations .-> SLOT
     WATCH -. Metrics .-> RESULTS
-    RESULTS --> SUCCESS{All original checks passed?}
-    SUCCESS -->|Yes| PASS[CI SUCCESS]
-    SUCCESS -->|No| FAIL[CI FAILURE / ABORTED]
+    RESULTS --> SUCCESS{All Jenkins checks passed?}
+    SUCCESS -->|Yes| PASS[Jenkins success]
+    SUCCESS -->|No| FAIL[Jenkins failure / aborted]
 ```
+
+## Board resources
+
+The board runner takes host-wide file locks under `/run/lock/hvisor-ci`
+before writing TFTP files, opening the console or using the relay. The lease
+covers the board identity, resolved console device, relay channel and shared
+deploy directories through serial close and power-off. The per-pulse relay
+lock still serializes port I/O across different channels.
+
+Workers claim their integration slot first. They acquire lease resources in
+sorted order with a shared five-minute wait limit. Lease holders do not
+claim slots or other board leases. SIGTERM and SIGINT unwind the board
+runner and release acquired locks. File locks also close when their process
+exits. Concurrent jobs on the same host must use the same lease directory.
+
+## QEMU GICv3 images
+
+The GICv3 job writes the management tool, matching kernel module, Zone 1
+kernel, device tree, configuration and boot script to the ext4 image with
+`debugfs` from `e2fsprogs`. Jenkins runs this preparation without mounting
+the image. It stages the prepared Zone 0 kernel and root disk from
+`TEST_IMG_BASE`.
+
+With a platform configuration that uses `/dev/vdb` for the Zone 1 backend,
+also stage `image/virtdisk/rootfs2.ext4`. The CI preparation can recover the
+second disk from `/root/rootfs2.ext4` in an existing Zone 0 image. QEMU
+attaches the second disk through the platform's device arguments.
 
 ## First rollout and tuning
 
-`resource_policy.json` deliberately starts with an **unvalidated** pilot:
-two active cells, two Cargo jobs per cell, and serial Make / Kbuild
-(`MAKEFLAGS=-j1`). This is a calibration starting point, not a proven safe
-capacity. Ordinary PRs run the whole matrix automatically.
+`resource_policy.json` uses a pilot with three active cells, two Cargo jobs per
+cell, and serial Make / Kbuild (`MAKEFLAGS=-j1`). Ordinary PRs run the
+configured integration jobs automatically.
 
 * Start the initial pilot on the current single-executor CI node with at
-  least 11 GiB effective available RAM. Linux `MemAvailable` is further
+  least 10 GiB effective available RAM. Linux `MemAvailable` is further
   bounded by any readable finite cgroup-v2 ancestor memory limit.
 * Admission pauses below 4 GiB and resumes at 5 GiB. The sampler records
   pressure even while all slots are occupied. Startup and dispatch resource
@@ -60,16 +110,15 @@ capacity. Ordinary PRs run the whole matrix automatically.
   Work already admitted can finish its normal test cleanup.
 * The 3 GiB reserve is a tuning target, not an operating-system-enforced
   memory limit. Existing Swap is observed, not enlarged as part of CI.
-* Once the first full run is safe, trial 3 cells x 2 jobs, then 4 x 2 only
-  if the previous samples leave sufficient margin. If CPU remains idle
-  and memory permits, trial 3 jobs at the already-safe cell count.
-  If 2 x 2 proves unsafe, use 1 x 1 as the next explicit calibration trial.
+* Use the three-slot samples to decide whether to trial 4 cells x 2 jobs.
+  If CPU remains idle and memory permits, trial 3 jobs at the already-safe
+  cell count. If 3 x 2 proves unsafe, trial 2 x 2 before trying 1 x 1.
   Change one dimension at a time in the isolated CI revision (keep
   `validated_profiles` empty for an explicit pilot trial); never automatically
   promote a pilot during a normal build.
 * For each candidate record total build duration, minimum effective available
   memory (at least 3 GiB targeted), swap activity, service identity/restarts,
-  kernel OOM evidence, and all 21 platform results. The four QEMU paths and
+  kernel OOM evidence, and all integration results. The four QEMU paths and
   Phytium-Pi board cases must pass along with linter and license checker.
   Confirm the final profile with two complete successful builds.
 * Enter only measured, reviewed profiles into `validated_profiles`, for example:
@@ -102,10 +151,10 @@ or single-process allocation bursts will never cause host OOM.
 
 ## Build evidence
 
-The matrix stage archives `.jenkins/ci-resources/<build-number>/` before
+The integration stage archives `.jenkins/ci-resources/<build-number>/` before
 workspace cleanup:
 
-* `bids.json`: complete canonical inventory.
+* `bids.json`: integration BID inventory for the run.
 * `state.json` and `results.json`: selected profile, pending/active state,
   per-BID results, duration and observed maximum active cells.
 * `metrics.jsonl`: five-second observations of host memory, effective
@@ -121,19 +170,13 @@ optional cgroup or service fields are not proof of the absence of host OOM.
 The suspected OOM in PR #452 build #2 remains unconfirmed until Linux logs
 are available; existing PR #451 OOM evidence is separate.
 
-The existing `sync_bid_matrix.py` also understands the new explicit
-`matrixBids()` list, but directory discovery is not equivalent to curated
-coverage (notably the Asterinas BID alias and excluded physical platforms).
-Do not replace the current list with auto-discovered directories as part of
-resource tuning.
-
 ## Local regression tests (no CI server or board required)
 
 ```bash
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=jenkins python3 -m unittest discover -s jenkins/tests -v
 ```
 
-These tests exercise real lock contention, rolling refill, all 21 BIDs,
+These tests exercise real lock contention, rolling refill, platform discovery,
 check inventory, memory hysteresis and timeout, failure/abort, resource
 observation and reviewed profile selection. The CLI lifecycle test feeds a
 fixed Linux memory sample on any host that supports `flock`. Board and QEMU
