@@ -1,0 +1,16 @@
+[package]
+name = "hvisor-tool"
+version = "0.1.0"
+edition = "2021"
+description = "Rust hvisor CLI and VirtIO MMIO daemon built on hvisor-abi and hvisor-virtio-core"
+license = "MulanPSL-2.0"
+
+[[bin]]
+name = "hvisor-rs"
+path = "src/main.rs"
+
+[dependencies]
+hvisor-abi = { path = "../../../abi" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+hvisor-virtio-core = { path = "../virtio-core" }

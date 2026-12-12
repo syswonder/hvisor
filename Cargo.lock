@@ -207,6 +207,14 @@ name = "hvisor-abi"
 version = "0.1.0"
 
 [[package]]
+name = "hvisor-tool"
+version = "0.1.0"
+dependencies = [
+ "hvisor-abi",
+ "hvisor-virtio-core",
+]
+
+[[package]]
 name = "hvisor-virtio-core"
 version = "0.1.0"
 dependencies = [

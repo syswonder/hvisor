@@ -45,5 +45,5 @@ jobs:
       - name: Run ABI checks
         run: ./abi/check.sh
 
-      - name: Run virtio-core unit tests
-        run: cargo test -p hvisor-virtio-core
+      - name: Run Rust tool and virtio-core unit tests
+        run: cargo test -p hvisor-virtio-core -p hvisor-tool
