@@ -5,6 +5,7 @@ DEBUG ?= n
 VIRTIO_GPU ?= n
 VIRTIO_SCMI ?= n
 LIBC ?= gnu
+USE_RUST_TOOL ?= n
 
 export KDIR
 export ARCH
@@ -12,13 +13,28 @@ export LOG
 export VIRTIO_GPU
 export VIRTIO_SCMI
 export LIBC
+export USE_RUST_TOOL
 
-.PHONY: all help env tools driver clean tftp check-kdir check-config-change
+ifeq ($(ARCH), arm64)
+  RUST_TARGET := aarch64-unknown-linux-musl
+  RUST_LINKER ?= aarch64-linux-gnu-gcc
+else ifeq ($(ARCH), riscv)
+  RUST_TARGET := riscv64gc-unknown-linux-musl
+  RUST_LINKER ?= riscv64-linux-gnu-gcc
+else ifeq ($(ARCH), x86_64)
+  RUST_TARGET := x86_64-unknown-linux-musl
+  RUST_LINKER ?= x86_64-linux-gnu-gcc
+else ifeq ($(ARCH), loongarch)
+  RUST_TARGET := loongarch64-unknown-linux-musl
+  RUST_LINKER ?= loongarch64-linux-gnu-gcc
+endif
+
+.PHONY: all help env tools tools-rust driver clean tftp check-kdir check-config-change
 
 OUTPUT_DIR ?= output
 TFTP_DIR ?= ~/tftp
 
-BUILD_VARS_STRING := arch=$(ARCH)-log=$(LOG)-debug=$(DEBUG)-virtio_gpu=$(VIRTIO_GPU)-virtio_scmi=$(VIRTIO_SCMI)-libc=$(LIBC)-kdir=$(KDIR)
+BUILD_VARS_STRING := arch=$(ARCH)-log=$(LOG)-debug=$(DEBUG)-virtio_gpu=$(VIRTIO_GPU)-virtio_scmi=$(VIRTIO_SCMI)-libc=$(LIBC)-rust=$(USE_RUST_TOOL)-kdir=$(KDIR)
 BUILD_CONFIG_FILE := $(OUTPUT_DIR)/.build_config
 
 all: check-config-change tools driver
@@ -28,7 +44,8 @@ all: check-config-change tools driver
 help:
 	@echo "Compilation targets:"
 	@echo "  all          - Build tools and drivers (default)"
-	@echo "  tools        - Build command-line tools"
+	@echo "  tools        - Build command-line tools (C by default; set USE_RUST_TOOL=y for Rust)"
+	@echo "  tools-rust   - Build static Rust hvisor-rs binary into $(OUTPUT_DIR)/hvisor"
 	@echo "  driver       - Build kernel modules"
 	@echo "  clean        - Clean build artifacts"
 	@echo ""
@@ -54,10 +71,20 @@ check-config-change:
 		$(MAKE) clean; \
 	fi
 
+tools-rust:
+	@if [ -z "$(RUST_TARGET)" ]; then echo "Unsupported ARCH=$(ARCH) for Rust build" >&2; exit 1; fi
+	RUSTFLAGS="-C linker=$(RUST_LINKER) -C target-feature=+crt-static" 		cargo build --manifest-path ../Cargo.toml --release --target $(RUST_TARGET) -p hvisor-tool --bin hvisor-rs
+	@mkdir -p $(OUTPUT_DIR)
+	cp ../target/$(RUST_TARGET)/release/hvisor-rs $(OUTPUT_DIR)/hvisor
+
 tools: env check-config-change
+ifeq ($(USE_RUST_TOOL), y)
+	$(MAKE) tools-rust
+else
 	$(MAKE) -C linux tools
 	@mkdir -p $(OUTPUT_DIR)
 	cp linux/tool/hvisor $(OUTPUT_DIR)
+endif
 
 driver: env check-kdir check-config-change
 	$(MAKE) -C linux driver

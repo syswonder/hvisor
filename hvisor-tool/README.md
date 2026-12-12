@@ -38,6 +38,8 @@ make all ARCH=arm64 LOG=LOG_WARNING KDIR=~/linux
 
 This will generate the tool in `linux/tool/hvisor` and the kernel module in `linux/driver/hvisor.ko`, which you can copy to the root Linux root filesystem and use.
 
+To build the experimental static Rust implementation (`hvisor-rs`) instead of the C userspace binary, pass `USE_RUST_TOOL=y` (or run `make tools-rust ARCH=<arch>`), which writes the static binary to `output/hvisor`.
+
 ## Usage Steps
 
 ### Kernel Module
