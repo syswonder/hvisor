@@ -23,13 +23,14 @@ use crate::device::virtio_trampoline::{
     VirtioPCIHypercallOp, VIRTIO_BRIDGE, VIRTIO_PCI_BRIDGE, VIRTIO_PCI_HYPERCALL_VERSION,
 };
 use crate::error::HvResult;
-use crate::pci::pci_config::GLOBAL_PCIE_LIST;
 use crate::zone::{
     add_zone, all_zones_info, clear_zone_boot_mode, find_zone, is_this_root_zone, remove_zone,
-    set_zone_boot_mode, zone_create, ZoneInfo,
+    resolve_guest_ram, set_zone_boot_mode, zone_active_generation, zone_create,
+    zone_instance_active, ZoneInfo,
 };
 #[cfg(any(target_arch = "riscv64", target_arch = "x86_64"))]
 use crate::zone::{IrqLifecycleGuard, IrqPostGuard};
+use hvisor_abi::HvZoneRamRequest;
 
 use crate::event::{send_event, IPI_EVENT_SHUTDOWN, IPI_EVENT_VIRTIO_PCI_DONE, IPI_EVENT_WAKEUP};
 use core::convert::TryFrom;
@@ -80,6 +81,9 @@ impl<'a> HyperCall<'a> {
                 HyperCallCode::HvVirtioPCI => self.hv_virtio_pci(arg0, arg1),
                 HyperCallCode::HvZoneSetBootMode => self.hv_zone_set_boot_mode(arg0, arg1),
                 HyperCallCode::HvGetEcamBase => self.hv_get_ecam_base(arg0 as *mut u64),
+                HyperCallCode::HvZoneResolveRam => self.hv_zone_resolve_ram(arg0),
+                HyperCallCode::HvZoneOwnerActive => self.hv_zone_owner_active(arg0, arg1),
+                HyperCallCode::HvZoneGetGeneration => self.hv_zone_get_generation(arg0),
                 _ => {
                     warn!("hypercall id={} unsupported!", code as u64);
                     Ok(0)
@@ -356,6 +360,12 @@ impl<'a> HyperCall<'a> {
                 )
             }
         };
+        if !zone.begin_stop() {
+            return hv_result_err!(
+                EBUSY,
+                format!("Shutdown zone: zone {} is already stopping", zone_id)
+            );
+        }
         #[cfg(target_arch = "x86_64")]
         crate::device::irqchip::pic::ioapic::ioapic_begin_shutdown(zone_id as usize);
         let zone_w = zone.write();
@@ -399,19 +409,8 @@ impl<'a> HyperCall<'a> {
         #[cfg(not(any(target_arch = "riscv64", target_arch = "x86_64")))]
         zone.arch_irqchip_reset();
 
-        // Remove viommu instance related to this zone.
-        #[cfg(viommu)]
-        crate::device::iommu::viommu_remove(zone_id as usize);
+        zone.release_devices();
         drop(zone);
-
-        // Reset zone_id for all devices allocated to this zone
-        let pci_list = GLOBAL_PCIE_LIST.lock();
-        for (_bdf, dev) in pci_list.iter() {
-            if dev.get_zone_id() == Some(zone_id as u32) {
-                dev.set_zone_id(None);
-            }
-        }
-        drop(pci_list);
 
         remove_zone(zone_id as _);
         info!("zone {} has been shutdown", zone_id);
@@ -445,6 +444,42 @@ impl<'a> HyperCall<'a> {
         }
 
         HyperCallResult::Ok(core::cmp::min(cnt as _, zones_info.len()))
+    }
+
+    fn hv_zone_owner_active(&mut self, zone_id: u64, generation: u64) -> HyperCallResult {
+        if !is_this_root_zone() {
+            return hv_result_err!(EPERM, "Only the root zone can query zone ownership");
+        }
+        let generation = u32::try_from(generation).map_err(|_| hv_err!(EINVAL))?;
+        Ok(zone_instance_active(zone_id as usize, generation) as usize)
+    }
+
+    fn hv_zone_get_generation(&mut self, zone_id: u64) -> HyperCallResult {
+        if !is_this_root_zone() {
+            return hv_result_err!(EPERM, "Only the root zone can query zone generation");
+        }
+        let generation = zone_active_generation(zone_id as usize).ok_or_else(|| {
+            hv_err!(
+                EINVAL,
+                format!("hv_zone_get_generation: zone {} not active", zone_id)
+            )
+        })?;
+        Ok(generation as usize)
+    }
+
+    fn hv_zone_resolve_ram(&mut self, request: u64) -> HyperCallResult {
+        if !is_this_root_zone() {
+            return hv_result_err!(EPERM, "Only the root zone can resolve zone RAM");
+        }
+        if request == 0 {
+            return hv_result_err!(EINVAL, "hv_zone_resolve_ram: request is null");
+        }
+        let ptr = self.hv_get_real_pa(request) as *mut HvZoneRamRequest;
+        let mut req = unsafe { ptr.read_volatile() };
+        req.pa = resolve_guest_ram(req.zone_id as usize, req.zone_generation, req.ipa, req.len)
+            .ok_or_else(|| hv_err!(EFAULT, "DMA range is outside the owning zone's RAM"))?;
+        unsafe { ptr.write_volatile(req) };
+        Ok(0)
     }
 
     fn hv_virtio_pci(&mut self, arg0: u64, arg1: u64) -> HyperCallResult {

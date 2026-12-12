@@ -214,12 +214,17 @@ impl ArchCpu {
     }
 
     pub fn idle(&mut self) -> ! {
+        self.idle_with(|| {})
+    }
+
+    pub fn idle_with<F: FnOnce()>(&mut self, cleanup: F) -> ! {
         debug!("cpu {} begin to be idle", self.cpuid);
         assert!(this_cpu_id() == self.cpuid);
         let cpu_data = this_cpu_data();
         let _lock = cpu_data.ctrl_lock.lock();
         cpu_data.vcpu.state.store(VcpuState::Stopped);
         drop(_lock);
+        cleanup();
 
         // reset current cpu -> pc = 0x0 (wfi)
         PARKING_MEMORY_SET.call_once(|| {

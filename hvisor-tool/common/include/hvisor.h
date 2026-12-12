@@ -48,6 +48,9 @@ typedef HvZoneListArgs zone_list_args_t;
 #define HVISOR_LOAD_IMAGE _IOW(1, 8, struct hvisor_load_image_args)
 #define HVISOR_SET_BOOT_MODE _IOW(1, 9, struct hv_zone_boot_mode *)
 #define HVISOR_GET_ECAM_BASE _IOR(1, 10, __u64 *)
+#define HVISOR_ZONE_RESOLVE_RAM _IOWR(1, 12, HvZoneRamRequest)
+#define HVISOR_ZONE_OWNER_ACTIVE _IOW(1, 13, HvZoneOwnerArgs)
+#define HVISOR_ZONE_GET_GENERATION _IOWR(1, 14, HvZoneOwnerArgs)
 #define HVISOR_SCMI_CLOCK_IOCTL _IOWR(1, 32, struct hvisor_scmi_clock_args)
 #define HVISOR_SCMI_RESET_IOCTL _IOWR(1, 33, struct hvisor_scmi_reset_args)
 #define HVISOR_SCMI_POWER_IOCTL _IOWR(1, 34, struct hvisor_scmi_power_args)
@@ -60,6 +63,9 @@ typedef HvZoneListArgs zone_list_args_t;
 #define HVISOR_HC_CONFIG_CHECK HyperCallCode_HvConfigCheck
 #define HVISOR_HC_SET_BOOT_MODE HyperCallCode_HvZoneSetBootMode
 #define HVISOR_HC_GET_ECAM_BASE HyperCallCode_HvGetEcamBase
+#define HVISOR_HC_ZONE_RESOLVE_RAM HyperCallCode_HvZoneResolveRam
+#define HVISOR_HC_ZONE_OWNER_ACTIVE HyperCallCode_HvZoneOwnerActive
+#define HVISOR_HC_ZONE_GET_GENERATION HyperCallCode_HvZoneGetGeneration
 
 #ifdef X86_64
 #define HVISOR_HC_GET_VIRTIO_IRQ HyperCallCode_HvVirtioGetIrq

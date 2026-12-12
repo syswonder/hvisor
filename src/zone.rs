@@ -27,14 +27,16 @@ use alloc::collections::btree_map::BTreeMap;
 
 use crate::arch::mm::new_s2_memory_set;
 use crate::arch::s2pt::Stage2PageTable;
-use crate::config::{HvZoneBootMode, HvZoneConfig, CONFIG_NAME_MAXLEN};
+use crate::config::{
+    HvConfigMemoryRegion, HvZoneBootMode, HvZoneConfig, CONFIG_NAME_MAXLEN, MEM_TYPE_RAM,
+};
 
 use crate::cpu_data::{get_cpu_data, this_zone, CpuSet};
 use crate::error::HvResult;
 use crate::memory::addr::GuestPhysAddr;
 use crate::memory::{MMIOConfig, MMIOHandler, MMIORegion, MemoryRegion, MemorySet};
 use core::panic;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 
 #[cfg(all(pci_init_delay, dwc_pcie))]
 use crate::config::{HvPciConfig, HvPciDevConfig, CONFIG_MAX_PCI_DEV, CONFIG_PCI_BUS_MAXNUM};
@@ -108,10 +110,31 @@ impl VirtualAtuConfigs {
     }
 }
 
+#[repr(u8)]
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+enum ZoneState {
+    Running = 0,
+    Stopping = 1,
+}
+
+static NEXT_ZONE_GENERATION: AtomicU32 = AtomicU32::new(1);
+
+fn alloc_zone_generation() -> u32 {
+    loop {
+        let gen = NEXT_ZONE_GENERATION.fetch_add(1, Ordering::Relaxed);
+        if gen != 0 {
+            return gen;
+        }
+    }
+}
+
 pub struct Zone {
     name: [u8; CONFIG_NAME_MAXLEN],
     id: usize,
     is_err: AtomicBool,
+    state: AtomicU8,
+    generation: u32,
+    ram: Vec<HvConfigMemoryRegion>,
     inner: RwLock<ZoneInner>,
 }
 
@@ -138,7 +161,50 @@ impl Zone {
             name: name.try_into().unwrap(),
             id: zoneid,
             is_err: AtomicBool::new(false),
+            state: AtomicU8::new(ZoneState::Running as u8),
+            generation: alloc_zone_generation(),
+            ram: Vec::new(),
             inner: RwLock::new(ZoneInner::new()),
+        }
+    }
+
+    pub fn generation(&self) -> u32 {
+        self.generation
+    }
+
+    /// Atomically transition `Running -> Stopping`. Only the winning caller may
+    /// tear down the zone.
+    pub fn begin_stop(&self) -> bool {
+        self.state
+            .compare_exchange(
+                ZoneState::Running as u8,
+                ZoneState::Stopping as u8,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok()
+    }
+
+    #[allow(dead_code)]
+    pub fn cancel_stop(&self) {
+        self.state
+            .store(ZoneState::Running as u8, Ordering::Release);
+    }
+
+    pub fn is_stopping(&self) -> bool {
+        self.state.load(Ordering::Acquire) == ZoneState::Stopping as u8
+    }
+
+    /// Release IOMMU and PCI device ownership associated with this zone.
+    pub fn release_devices(&self) {
+        #[cfg(viommu)]
+        crate::device::iommu::viommu_remove(self.id);
+
+        let pci_list = crate::pci::pci_config::GLOBAL_PCIE_LIST.lock();
+        for (_bdf, dev) in pci_list.iter() {
+            if dev.get_zone_id() == Some(self.id as u32) {
+                dev.set_zone_id(None);
+            }
         }
     }
 
@@ -923,6 +989,49 @@ pub fn find_zone(zone_id: usize) -> Option<Arc<Zone>> {
         .cloned()
 }
 
+/// Returns true if `(zone_id, generation)` matches a live non-root zone instance
+/// still present in `ZONE_LIST`.
+pub fn zone_instance_active(zone_id: usize, generation: u32) -> bool {
+    zone_id != 0
+        && generation != 0
+        && ZONE_LIST
+            .read()
+            .iter()
+            .any(|zone| zone.id() == zone_id && zone.generation() == generation)
+}
+
+/// Returns the current generation of a live, non-stopping zone.
+pub fn zone_active_generation(zone_id: usize) -> Option<u32> {
+    ZONE_LIST
+        .read()
+        .iter()
+        .find(|zone| zone.id() == zone_id && !zone.is_stopping())
+        .map(|zone| zone.generation())
+}
+
+/// Validate `(zone_id, generation)` is live and non-stopping, and translate a
+/// contiguous guest IPA range `[ipa, ipa + len)` to its host physical address.
+pub fn resolve_guest_ram(zone_id: usize, generation: u32, ipa: u64, len: u64) -> Option<u64> {
+    if zone_id == 0 || generation == 0 || len == 0 {
+        return None;
+    }
+
+    let zones = ZONE_LIST.read();
+    let zone = zones.iter().find(|zone| {
+        zone.id() == zone_id && zone.generation() == generation && !zone.is_stopping()
+    })?;
+
+    zone.ram.iter().find_map(|region| {
+        let offset = ipa.checked_sub(region.virtual_start)?;
+        if len > region.size.checked_sub(offset)? {
+            return None;
+        }
+        let pa = region.physical_start.checked_add(offset)?;
+        pa.checked_add(len - 1)?;
+        Some(pa)
+    })
+}
+
 pub fn all_zones_info() -> Vec<ZoneInfo> {
     let zone_list = ZONE_LIST.read();
 
@@ -954,6 +1063,13 @@ pub fn zone_create(config: &HvZoneConfig) -> HvResult<Arc<Zone>> {
     }
 
     let mut zone = Zone::new(zone_id, &config.name);
+    zone.ram.extend(
+        config
+            .memory_regions()
+            .iter()
+            .filter(|region| region.mem_type == MEM_TYPE_RAM)
+            .copied(),
+    );
     zone.pt_init(config.memory_regions())?;
     zone.mmio_init(&config.arch_config);
 

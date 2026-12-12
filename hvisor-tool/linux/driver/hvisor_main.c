@@ -368,6 +368,55 @@ out:
     return ret;
 }
 
+static int hvisor_zone_resolve_ram(HvZoneRamRequest __user *arg) {
+    HvZoneRamRequest *req;
+    int err;
+
+    req = kmalloc(sizeof(*req), GFP_KERNEL);
+    if (!req)
+        return -ENOMEM;
+
+    if (copy_from_user(req, arg, sizeof(*req))) {
+        kfree(req);
+        return -EFAULT;
+    }
+
+    err = hvisor_call(HVISOR_HC_ZONE_RESOLVE_RAM, __pa(req), 0);
+    if (!err && copy_to_user(arg, req, sizeof(*req)))
+        err = -EFAULT;
+
+    kfree(req);
+    return err;
+}
+
+static int hvisor_zone_owner_active(HvZoneOwnerArgs __user *arg) {
+    HvZoneOwnerArgs req;
+
+    if (copy_from_user(&req, arg, sizeof(req)))
+        return -EFAULT;
+
+    return hvisor_call(HVISOR_HC_ZONE_OWNER_ACTIVE, req.zone_id,
+                       req.zone_generation);
+}
+
+static int hvisor_zone_get_generation(HvZoneOwnerArgs __user *arg) {
+    HvZoneOwnerArgs req;
+    long gen;
+
+    if (copy_from_user(&req, arg, sizeof(req)))
+        return -EFAULT;
+
+    gen = hvisor_call(HVISOR_HC_ZONE_GET_GENERATION, req.zone_id, 0);
+    if (gen < 0)
+        return (int)gen;
+
+    req.zone_generation = (uint32_t)gen;
+    if (copy_to_user(arg, &req, sizeof(req)))
+        return -EFAULT;
+
+    return 0;
+}
+
 static long hvisor_ioctl(struct file *file, unsigned int ioctl,
                          unsigned long arg) {
     int err = 0;
@@ -406,6 +455,15 @@ static long hvisor_ioctl(struct file *file, unsigned int ioctl,
         break;
     case HVISOR_GET_ECAM_BASE:
         err = hvisor_get_ecam_base((u64 __user *)arg);
+        break;
+    case HVISOR_ZONE_RESOLVE_RAM:
+        err = hvisor_zone_resolve_ram((HvZoneRamRequest __user *)arg);
+        break;
+    case HVISOR_ZONE_OWNER_ACTIVE:
+        err = hvisor_zone_owner_active((HvZoneOwnerArgs __user *)arg);
+        break;
+    case HVISOR_ZONE_GET_GENERATION:
+        err = hvisor_zone_get_generation((HvZoneOwnerArgs __user *)arg);
         break;
     case HVISOR_SET_EVENTFD: {
         struct eventfd_ctx *ctx = eventfd_ctx_fdget((int)arg);
