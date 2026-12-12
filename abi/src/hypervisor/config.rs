@@ -138,3 +138,18 @@ pub struct ZoneInfo {
     pub name: [u8; CONFIG_NAME_MAXLEN],
     pub is_err: u8,
 }
+
+/// Transport-neutral request for `HyperCallCode::HvZoneResolveRam`.
+///
+/// Validates that `(zone_id, zone_generation)` refers to a live, non-stopping
+/// zone instance and that `[ipa, ipa + len)` lies within its assigned RAM,
+/// returning the translated host physical address in `pa`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct HvZoneRamRequest {
+    pub ipa: u64,
+    pub len: u64,
+    pub zone_id: u32,
+    pub zone_generation: u32,
+    pub pa: u64,
+}

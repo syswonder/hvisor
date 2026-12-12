@@ -29,6 +29,9 @@ pub enum HyperCallCode {
     HvZoneSetBootMode = 8,
     HvGetEcamBase = 9,
     HvClearInjectIrq = 11,
+    HvZoneResolveRam = 12,
+    HvZoneOwnerActive = 13,
+    HvZoneGetGeneration = 14,
     HvVirtioGetIrq = 86,
 }
 
@@ -48,6 +51,9 @@ impl TryFrom<u64> for HyperCallCode {
             8 => Ok(Self::HvZoneSetBootMode),
             9 => Ok(Self::HvGetEcamBase),
             11 => Ok(Self::HvClearInjectIrq),
+            12 => Ok(Self::HvZoneResolveRam),
+            13 => Ok(Self::HvZoneOwnerActive),
+            14 => Ok(Self::HvZoneGetGeneration),
             86 => Ok(Self::HvVirtioGetIrq),
             other => Err(other),
         }

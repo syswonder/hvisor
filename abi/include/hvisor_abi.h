@@ -102,6 +102,9 @@ enum HyperCallCode {
   HyperCallCode_HvZoneSetBootMode = 8,
   HyperCallCode_HvGetEcamBase = 9,
   HyperCallCode_HvClearInjectIrq = 11,
+  HyperCallCode_HvZoneResolveRam = 12,
+  HyperCallCode_HvZoneOwnerActive = 13,
+  HyperCallCode_HvZoneGetGeneration = 14,
   HyperCallCode_HvVirtioGetIrq = 86,
 };
 typedef uint64_t HyperCallCode;
@@ -174,6 +177,29 @@ typedef struct ZoneInfo {
   uint8_t name[CONFIG_NAME_MAXLEN];
   uint8_t is_err;
 } ZoneInfo;
+
+/**
+ * Transport-neutral request for `HyperCallCode::HvZoneResolveRam`.
+ *
+ * Validates that `(zone_id, zone_generation)` refers to a live, non-stopping
+ * zone instance and that `[ipa, ipa + len)` lies within its assigned RAM,
+ * returning the translated host physical address in `pa`.
+ */
+typedef struct HvZoneRamRequest {
+  uint64_t ipa;
+  uint64_t len;
+  uint32_t zone_id;
+  uint32_t zone_generation;
+  uint64_t pa;
+} HvZoneRamRequest;
+
+/**
+ * Argument for `HVISOR_ZONE_OWNER_ACTIVE`.
+ */
+typedef struct HvZoneOwnerArgs {
+  uint32_t zone_id;
+  uint32_t zone_generation;
+} HvZoneOwnerArgs;
 
 typedef struct Gicv2Config {
   uint64_t gicd_base;

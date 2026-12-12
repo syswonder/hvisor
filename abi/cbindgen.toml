@@ -53,6 +53,8 @@ include = [
     "HvIvcConfig",
     "HvZoneBootMode",
     "ZoneInfo",
+    "HvZoneRamRequest",
+    "HvZoneOwnerArgs",
     "Gicv2Config",
     "Gicv3Config",
     "GicConfig",

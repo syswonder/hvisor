@@ -41,6 +41,14 @@ pub struct HvZoneListArgs {
     pub zones: *mut ZoneInfo,
 }
 
+/// Argument for `HVISOR_ZONE_OWNER_ACTIVE`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct HvZoneOwnerArgs {
+    pub zone_id: u32,
+    pub zone_generation: u32,
+}
+
 /// Argument for `HVISOR_IVC_USER_INFO`.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]

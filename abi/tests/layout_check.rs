@@ -35,6 +35,9 @@ fn hypercall_roundtrip() {
         (8, HyperCallCode::HvZoneSetBootMode),
         (9, HyperCallCode::HvGetEcamBase),
         (11, HyperCallCode::HvClearInjectIrq),
+        (12, HyperCallCode::HvZoneResolveRam),
+        (13, HyperCallCode::HvZoneOwnerActive),
+        (14, HyperCallCode::HvZoneGetGeneration),
         (86, HyperCallCode::HvVirtioGetIrq),
     ];
     for (num, code) in cases {
@@ -144,6 +147,29 @@ fn rust_and_c_layouts_match() {
         ("off:ZoneInfo.cpus", offset_of!(ZoneInfo, cpus)),
         ("off:ZoneInfo.name", offset_of!(ZoneInfo, name)),
         ("off:ZoneInfo.is_err", offset_of!(ZoneInfo, is_err)),
+        ("size:HvZoneRamRequest", size_of::<HvZoneRamRequest>()),
+        (
+            "off:HvZoneRamRequest.ipa",
+            offset_of!(HvZoneRamRequest, ipa),
+        ),
+        (
+            "off:HvZoneRamRequest.len",
+            offset_of!(HvZoneRamRequest, len),
+        ),
+        (
+            "off:HvZoneRamRequest.zone_id",
+            offset_of!(HvZoneRamRequest, zone_id),
+        ),
+        (
+            "off:HvZoneRamRequest.zone_generation",
+            offset_of!(HvZoneRamRequest, zone_generation),
+        ),
+        ("off:HvZoneRamRequest.pa", offset_of!(HvZoneRamRequest, pa)),
+        ("size:HvZoneOwnerArgs", size_of::<HvZoneOwnerArgs>()),
+        (
+            "off:HvZoneOwnerArgs.zone_generation",
+            offset_of!(HvZoneOwnerArgs, zone_generation),
+        ),
         ("size:Gicv2Config", size_of::<Gicv2Config>()),
         ("size:Gicv3Config", size_of::<Gicv3Config>()),
         ("size:GicConfig", size_of::<GicConfig>()),

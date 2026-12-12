@@ -34,6 +34,16 @@ int main(void) {
   EMIT_OFF(ZoneInfo, name);
   EMIT_OFF(ZoneInfo, is_err);
 
+  EMIT_SIZE(HvZoneRamRequest);
+  EMIT_OFF(HvZoneRamRequest, ipa);
+  EMIT_OFF(HvZoneRamRequest, len);
+  EMIT_OFF(HvZoneRamRequest, zone_id);
+  EMIT_OFF(HvZoneRamRequest, zone_generation);
+  EMIT_OFF(HvZoneRamRequest, pa);
+
+  EMIT_SIZE(HvZoneOwnerArgs);
+  EMIT_OFF(HvZoneOwnerArgs, zone_generation);
+
   EMIT_SIZE(Gicv2Config);
   EMIT_SIZE(Gicv3Config);
   EMIT_SIZE(GicConfig);
