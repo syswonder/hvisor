@@ -37,7 +37,7 @@ mod linux_daemon {
         MmioIrqSink, MmioTransport, VirtioDevice, ZoneInstance, ZoneMemRegion, ZoneMemoryTable,
     };
 
-    use crate::devices::{blk::VirtioBlk, console::VirtioConsole, net::VirtioNet};
+    use crate::devices::{blk::VirtioBlk, console::VirtioConsole, net::VirtioNet, rng::VirtioRng};
     use crate::json;
     use crate::sys::linux::{
         init_syslog, log_error, log_info, munmap, poll, read, HvisorDev, PollFd, POLLIN,
@@ -187,6 +187,7 @@ mod linux_daemon {
                             Box::new(VirtioBlk::open(img)?)
                         }
                         "console" => Box::new(VirtioConsole::new()?),
+                        "rng" => Box::new(VirtioRng::open()?),
                         "net" => {
                             let tap = d.req("tap")?.as_str()?;
                             let mut mac = [0x02, 0x00, 0x00, 0x00, 0x01, 0x01];

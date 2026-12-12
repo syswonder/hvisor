@@ -20,13 +20,14 @@ use std::thread;
 use std::time::Duration;
 
 use hvisor_virtio_core::mmio::{reg, INT_CONFIG, INT_VRING, MMIO_MAGIC_VALUE};
+use hvisor_virtio_core::pci::common_cfg;
 use hvisor_virtio_core::queue::{
     VringDesc, VringUsedElem, VRING_DESC_F_INDIRECT, VRING_DESC_F_NEXT, VRING_DESC_F_WRITE,
 };
 use hvisor_virtio_core::{
     device_id, feature, DeviceStatus, DmaAccess, FeatureSet, GuestMemory, MmioIrqSink,
-    MmioTransport, NotifyData, ShmRegion, VirtQueue, VirtioDevice, VirtioError,
-    VirtioTransportHandle, ZoneInstance, ZoneMemRegion, ZoneMemoryTable,
+    MmioTransport, NotifyData, PciIrqSink, PciTransport, ShmRegion, VirtQueue, VirtioDevice,
+    VirtioError, VirtioTransportHandle, ZoneInstance, ZoneMemRegion, ZoneMemoryTable,
 };
 
 struct MockIrqSink {
@@ -485,4 +486,122 @@ fn zone_instance_aba_protection_and_per_zone_drain_isolation() {
     assert!(table
         .acquire_dma(z1_gen2, 0, 0x5000_0000, 64, DmaAccess::Write)
         .is_ok());
+}
+
+struct MockPciIrqSink {
+    last_msix: AtomicU32,
+    msix_count: AtomicU32,
+}
+
+impl MockPciIrqSink {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            last_msix: AtomicU32::new(u32::MAX),
+            msix_count: AtomicU32::new(0),
+        })
+    }
+}
+
+impl PciIrqSink for MockPciIrqSink {
+    fn signal_msix(&self, _inst: ZoneInstance, _dev_id: u32, vector: u16) {
+        self.last_msix.store(vector as u32, Ordering::Release);
+        self.msix_count.fetch_add(1, Ordering::AcqRel);
+    }
+}
+
+#[test]
+fn pci_transport_reuses_same_device_with_msix_and_queue_reset() {
+    let inst = ZoneInstance::new(1, 3);
+    let base = 0x5000_0000u64;
+    let (mut buf, mem) = setup_guest_ram(inst, base, 0x10000);
+    let irq = MockPciIrqSink::new();
+    let offered = FeatureSet::EMPTY
+        .with_bit(feature::VERSION_1)
+        .with_bit(feature::RING_RESET);
+    let mut pci = PciTransport::new(
+        Box::new(EchoDevice::new(offered)),
+        inst,
+        7,
+        irq.clone(),
+        mem,
+    );
+
+    assert_eq!(pci.read_common_cfg(common_cfg::NUM_QUEUES), 2);
+    pci.write_common_cfg(common_cfg::DEVICE_STATUS, DeviceStatus::ACKNOWLEDGE as u64)
+        .unwrap();
+    pci.write_common_cfg(
+        common_cfg::DEVICE_STATUS,
+        (DeviceStatus::ACKNOWLEDGE | DeviceStatus::DRIVER) as u64,
+    )
+    .unwrap();
+    pci.write_common_cfg(common_cfg::DRIVER_FEATURE_SELECT, 1)
+        .unwrap();
+    pci.write_common_cfg(common_cfg::DRIVER_FEATURE, offered.bank(1) as u64)
+        .unwrap();
+    let feat_ok =
+        (DeviceStatus::ACKNOWLEDGE | DeviceStatus::DRIVER | DeviceStatus::FEATURES_OK) as u64;
+    pci.write_common_cfg(common_cfg::DEVICE_STATUS, feat_ok)
+        .unwrap();
+    assert!(pci.status().contains(DeviceStatus::FEATURES_OK));
+
+    pci.write_common_cfg(common_cfg::CONFIG_MSIX_VECTOR, 0)
+        .unwrap();
+    pci.write_common_cfg(common_cfg::QUEUE_SELECT, 0).unwrap();
+    pci.write_common_cfg(common_cfg::QUEUE_SIZE, 8).unwrap();
+    pci.write_common_cfg(common_cfg::QUEUE_MSIX_VECTOR, 3)
+        .unwrap();
+    pci.write_common_cfg(common_cfg::QUEUE_DESC_LO, base)
+        .unwrap();
+    pci.write_common_cfg(common_cfg::QUEUE_DESC_HI, base >> 32)
+        .unwrap();
+    pci.write_common_cfg(common_cfg::QUEUE_DRIVER_LO, base + 0x1000)
+        .unwrap();
+    pci.write_common_cfg(common_cfg::QUEUE_DRIVER_HI, (base + 0x1000) >> 32)
+        .unwrap();
+    pci.write_common_cfg(common_cfg::QUEUE_DEVICE_LO, base + 0x2000)
+        .unwrap();
+    pci.write_common_cfg(common_cfg::QUEUE_DEVICE_HI, (base + 0x2000) >> 32)
+        .unwrap();
+    pci.write_common_cfg(common_cfg::QUEUE_ENABLE, 1).unwrap();
+    pci.write_common_cfg(
+        common_cfg::DEVICE_STATUS,
+        feat_ok | DeviceStatus::DRIVER_OK as u64,
+    )
+    .unwrap();
+
+    let src_off = 0x4000usize;
+    let dst_off = 0x5000usize;
+    buf[src_off..src_off + 7].copy_from_slice(b"pci-ok!");
+    let d0 = VringDesc {
+        addr: (base + src_off as u64).to_le(),
+        len: 7u32.to_le(),
+        flags: VRING_DESC_F_NEXT.to_le(),
+        next: 1u16.to_le(),
+    };
+    let d1 = VringDesc {
+        addr: (base + dst_off as u64).to_le(),
+        len: 16u32.to_le(),
+        flags: VRING_DESC_F_WRITE.to_le(),
+        next: 0,
+    };
+    unsafe {
+        core::ptr::write_unaligned(buf.as_mut_ptr() as *mut VringDesc, d0);
+        core::ptr::write_unaligned(
+            buf.as_mut_ptr().add(core::mem::size_of::<VringDesc>()) as *mut VringDesc,
+            d1,
+        );
+        core::ptr::write_unaligned(buf.as_mut_ptr().add(0x1004) as *mut u16, 0u16.to_le());
+        core::ptr::write_unaligned(buf.as_mut_ptr().add(0x1002) as *mut u16, 1u16.to_le());
+    }
+
+    pci.notify_queue(0, 0).unwrap();
+    assert_eq!(&buf[dst_off..dst_off + 7], b"pci-ok!");
+    assert_eq!(irq.msix_count.load(Ordering::Acquire), 1);
+    assert_eq!(irq.last_msix.load(Ordering::Acquire), 3);
+
+    // Test selective queue reset via PCI common_cfg.queue_reset
+    pci.write_common_cfg(common_cfg::QUEUE_SELECT, 0).unwrap();
+    pci.write_common_cfg(common_cfg::QUEUE_RESET, 1).unwrap();
+    assert_eq!(pci.read_common_cfg(common_cfg::QUEUE_RESET), 0);
+    assert_eq!(pci.read_common_cfg(common_cfg::QUEUE_ENABLE), 0);
 }

@@ -17,12 +17,14 @@
 //! Transport-independent VirtIO v1.4 core for hvisor backends.
 
 pub mod mmio;
+pub mod pci;
 pub mod queue;
 pub mod spec;
 pub mod transport;
 pub mod zone;
 
 pub use mmio::{MmioIrqSink, MmioTransport};
+pub use pci::{PciIrqSink, PciTransport, VIRTIO_MSI_NO_VECTOR};
 pub use queue::{DescSegment, DescriptorChain, VirtQueue};
 pub use spec::{
     device_id, feature, DeviceStatus, DmaAccess, FeatureSet, NotifyData, QueueConfig, ShmRegion,

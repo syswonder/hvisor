@@ -22,3 +22,5 @@ pub mod blk;
 pub mod console;
 #[cfg(target_os = "linux")]
 pub mod net;
+#[cfg(target_os = "linux")]
+pub mod rng;
