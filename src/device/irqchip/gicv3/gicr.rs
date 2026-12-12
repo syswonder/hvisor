@@ -70,7 +70,10 @@ pub fn enable_ipi() {
         while gicr_waker.read_volatile() & 0x04 != 0 {}
 
         let gicr_igroupr0 = (base + GICR_IGROUPR) as *mut u32;
-        gicr_igroupr0.write_volatile(gicr_igroupr0.read_volatile() | (1 << SGI_IPI_ID));
+        // hvisor handles Group 1 interrupts, and guest writes to
+        // GICR_IGROUPR0 are not forwarded. Initialize the local
+        // interrupt groups explicitly instead of relying on firmware.
+        gicr_igroupr0.write_volatile(u32::MAX);
 
         let gicr_isenabler0 = (base + GICR_ISENABLER) as *mut u32;
         let gicr_ipriorityr0 = (base + GICR_IPRIORITYR) as *mut u32;
