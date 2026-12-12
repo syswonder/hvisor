@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "abi"]
+members = [".", "abi", "hvisor-tool/rust/virtio-core"]
 default-members = ["."]
 
 [package]
