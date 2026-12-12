@@ -158,8 +158,10 @@ impl Zone {
         if map.contains_key(&self.id()) {
             panic!("VirtualAPLIC for Zone {} already exists!", self.id());
         }
-        let vaplic =
-            vaplic::VirtualAPLIC::new(config.arch_config.aplic_base, BOARD_APLIC_INTERRUPTS_NUM);
+        let vaplic = vaplic::VirtualAPLIC::new(
+            config.arch_config.aplic_base as usize,
+            BOARD_APLIC_INTERRUPTS_NUM,
+        );
         // Insert into Map <zone_id, vplic>
         let _ = map.insert(self.id(), Arc::new(vaplic));
         drop(map);
@@ -265,7 +267,11 @@ impl Zone {
         if arch.aplic_base == 0 {
             panic!("vplic_mmio_init: plic_base is null");
         }
-        self.write()
-            .mmio_region_register(arch.aplic_base, arch.aplic_size, vaplic_handler, 0);
+        self.write().mmio_region_register(
+            arch.aplic_base as usize,
+            arch.aplic_size as usize,
+            vaplic_handler,
+            0,
+        );
     }
 }

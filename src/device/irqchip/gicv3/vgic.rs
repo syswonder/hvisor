@@ -54,14 +54,14 @@ impl Zone {
                 }
 
                 inner.mmio_region_register(
-                    gicv3_config.gicd_base,
-                    gicv3_config.gicd_size,
+                    gicv3_config.gicd_base as usize,
+                    gicv3_config.gicd_size as usize,
                     vgicv3_dist_handler,
                     0,
                 );
                 inner.mmio_region_register(
-                    gicv3_config.gits_base,
-                    gicv3_config.gits_size,
+                    gicv3_config.gits_base as usize,
+                    gicv3_config.gits_size as usize,
                     vgicv3_its_handler,
                     0,
                 );
