@@ -18,58 +18,94 @@ This document describes the platform setup for running **hvisor** on the RISC-V 
 
 ## Environment Setup
 
-> **Recommended QEMU version**: `7.2.0` (tested and verified)
+> **Recommended QEMU version**: `11.1.4` (tested and verified)
 
-### Prerequisites
+### Prepare the images
 
-- A compiled Linux kernel
-- Two root filesystems (`rootfs`)
+Place the Linux Zone0 kernel and both disk images under
+`platform/riscv64/qemu-plic/image/`. The default QEMU command opens both
+disk images even when Zone1 runs Asterinas.
 
-### Generate Device Tree Blob (DTB)
+```text
+image/
+├── kernel/Image
+└── virtdisk/
+    ├── rootfs1.ext4
+    └── rootfs2.ext4
+```
 
-Run the following command to generate the device tree file:
+Build the device trees and prepare the files for **one** of the guests below.
 
-```bash
+```sh
 make BID=riscv64/qemu-plic dtb
 ```
 
-### Prepare Root Filesystem
+Copy the RISC-V `hvisor` and `hvisor.ko` from `hvisor-tool/` into the same
+directory as the chosen boot script in the Zone0 rootfs (`rootfs1.ext4`).
+Build the module against the Zone0 kernel.
 
-Copy the following files into the root filesystem of your primary Linux instance:
+#### Linux
 
-- configs/virtio-backend.json
+Copy the following files into `/linux/` in the Zone0 rootfs, keeping them
+all in one directory. Paths below are relative to `platform/riscv64/qemu-plic/`.
 
-- configs/zone1-linux-virtio.json
+- The Zone1 kernel `Image` and a copy of the guest disk `rootfs2.ext4`
+- `image/dts/zone1-linux.dtb`
+- `configs/virtio-backend.json` and `configs/zone1-linux.json`
+- `scripts/boot_zone1.sh`
 
-- zone1-linux.dtb
+#### Asterinas
 
-- Compiled hvisor binary
+Enable `CONFIG_TUN=y` in the Zone0 kernel for the TAP backend. Prepare the
+raw RISC-V kernel and initramfs with the script below. If you have an ELF
+kernel, convert it first with `llvm-objcopy -O binary kernel.elf asterinas.bin`.
 
-- hvisor.ko kernel module
-
-- Scripts from the scripts/ directory (optional)
-
-### Boot Instructions
-
-Boot into the root Linux shell.
-
-Execute the boot script:
-
-```bash
-./boot_linux.sh
+```sh
+platform/riscv64/qemu-plic/scripts/prepare_zone1_asterinas.sh \
+    /path/to/asterinas.bin /path/to/initramfs.cpio.gz ./asterinas
 ```
 
-After the system starts, connect to the non-root zone’s virtual serial console using:
+Copy the resulting directory to `/asterinas` in the Zone0 rootfs. Rerun the
+script and copy the updated files whenever the initramfs changes so the DTB
+records its actual size.
 
-```bash
-screen /dev/xxx (Replace xxx with the actual number.)
+## Boot Instructions
+
+### Boot hvisor and Linux Zone0
+
+```sh
+make BID=riscv64/qemu-plic run
 ```
 
-### Notes
-In the current configuration, the virtio-console backend runs inside root Linux, not in QEMU.
-Both the root zone and zone1 are assigned one virtio-pci-blk device(using wired-interrupt) each.
+QEMU starts paused. Press `Ctrl+A`, then `C` to open the QEMU monitor, enter
+`cont`, and switch back with the same key sequence. In the Zone0 root shell,
+run the commands for your chosen guest.
 
-### IOMMU (draft)
+### Linux Zone1
+
+```sh
+cd /linux
+bash boot_zone1.sh
+```
+
+### Asterinas Zone1
+
+```sh
+cd /asterinas
+./boot_zone1_asterinas.sh
+```
+
+### Verify Zone1 and connect to its console
+
+Run `./hvisor zone list` in the same directory and check that Zone1 is
+`running`. The Asterinas script prints the console path. For Linux, look for
+`char device redirected to` in the Zone0 system log. If syslog is unavailable,
+check `/dev/pts/` for the new terminal after starting the backend.
+
+In Zone0, run `screen /dev/pts/N` using the reported path. In the guest
+shell, `uname -m` should print `riscv64`.
+
+## IOMMU (draft)
 
 Please confirm qemu-system-riscv64 version >= 10.0.0, add iommu-sys=on for machine param and iommu_platform=on for devices linked behind iommu. (refer to platform.mk)
 
