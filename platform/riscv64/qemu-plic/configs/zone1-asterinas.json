@@ -1,0 +1,54 @@
+{
+    "arch": "riscv",
+    "name": "asterinas",
+    "zone_id": 1,
+    "cpus": [2, 3],
+    "memory_regions": [
+        {
+            "type": "ram",
+            "physical_start": "0x85000000",
+            "virtual_start": "0x80000000",
+            "size": "0x0a000000"
+        },
+        {
+            "type": "virtio",
+            "physical_start": "0x10006000",
+            "virtual_start": "0x10006000",
+            "size": "0x1000"
+        },
+        {
+            "type": "virtio",
+            "physical_start": "0x10007000",
+            "virtual_start": "0x10007000",
+            "size": "0x1000"
+        },
+        {
+            "type": "virtio",
+            "physical_start": "0x10009000",
+            "virtual_start": "0x10009000",
+            "size": "0x1000"
+        }
+    ],
+    "interrupts": [6, 7, 9],
+    "modules": [
+        {
+            "name": "initramfs",
+            "filepath": "./initramfs.cpio.gz",
+            "load_paddr": "0x8d000000"
+        }
+    ],
+    "ivc_configs": [],
+    "kernel_filepath": "./asterinas-riscv64.bin",
+    "dtb_filepath": "./zone1-asterinas.dtb",
+    "kernel_load_paddr": "0x85200000",
+    "dtb_load_paddr": "0x85000000",
+    "entry_point": "0x80200000",
+    "arch_config": {
+        "plic_base": "0xc000000",
+        "plic_size": "0x4000000",
+        "aplic_base": "0x0",
+        "aplic_size": "0x0"
+    },
+    "pci_config": [],
+    "alloc_pci_devs": []
+}
