@@ -14,6 +14,7 @@
 // Authors:
 //
 use super::gicd::GICD_LOCK;
+use super::lpi::pt_pintids_by_vintid;
 use super::lr::{clear_guest_sgi, lr_pending_sgi_mask, MAINTENANCE_INTERRUPT};
 use super::CPU_UNUSED_GICR_BASE;
 use crate::device::irqchip::is_spi;
@@ -247,16 +248,28 @@ pub fn vgicv3_redist_handler(mmio: &mut MMIOAccess, cpu: usize) -> HvResult {
         GICR_SYNCR => {
             mmio.value = 0;
         }
-        GICR_SETLPIR => {
-            mmio_perform_access(gicr_base, mmio);
+        reg if reg == GICR_SETLPIR || reg == GICR_CLRLPIR => {
+            // The guest names its vINTID; the physical LPIs are hvisor's.
+            if mmio.is_write {
+                let vintid = (mmio.value & 0xffffffff) as usize;
+                for pintid in pt_pintids_by_vintid(this_zone_id(), vintid) {
+                    mmio.value = pintid;
+                    mmio_perform_access(gicr_base, mmio);
+                }
+            } else {
+                mmio_perform_access(gicr_base, mmio);
+            }
         }
-        reg if reg == GICR_CLRLPIR || reg == GICR_INVALLR => {
+        GICR_INVALLR => {
             mmio_perform_access(gicr_base, mmio);
         }
         GICR_INVLPIR => {
             // Presume that this write is to enable an LPI.
             // Or we need to check all the proptbl created by vm.
-            enable_one_lpi((mmio.value & 0xffffffff) - 8192);
+            let vintid = (mmio.value & 0xffffffff) as usize;
+            for pintid in pt_pintids_by_vintid(this_zone_id(), vintid) {
+                enable_one_lpi(pintid);
+            }
         }
         reg if reg == GICR_STATUSR
             || reg == GICR_WAKER

@@ -35,6 +35,11 @@ pub type HvZoneConfig = hvisor_abi::Loongarch64ZoneConfig;
 #[cfg(target_arch = "x86_64")]
 pub type HvZoneConfig = hvisor_abi::X86_64ZoneConfig;
 
+// GICv3 passthrough LPI table size: hvisor hands out physical LPIs
+// 8192..8192 + N to passthrough devices.
+#[cfg(all(target_arch = "aarch64", irq_gicv3))]
+pub const CONFIG_PASSTHROUGH_LPI_SLOTS: usize = 1024;
+
 pub static mut HV_ROOT_ZONE_CONFIG: Once<HvZoneConfig> = Once::new();
 
 pub fn init() {
