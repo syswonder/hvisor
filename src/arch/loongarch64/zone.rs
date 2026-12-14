@@ -412,11 +412,7 @@ impl LoongArch64ZoneContext {
 
 pub type ZoneContext = LoongArch64ZoneContext;
 
-#[repr(C)]
-#[derive(Debug, Clone)]
-pub struct HvArchZoneConfig {
-    pub dummy: usize,
-}
+pub use hvisor_abi::Loongarch64ArchConfig as HvArchZoneConfig;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct MMIOAccessKey {
@@ -960,8 +956,8 @@ impl Zone {
     }
 
     pub fn arch_zone_reset(&mut self, config: &HvZoneConfig) -> HvResult {
-        for cpu in config.cpus().iter() {
-            let cpu = *cpu as usize;
+        for cpu in config.cpu_ids() {
+            let cpu = cpu as usize;
             if cpu < MAX_CPU_NUM {
                 ipi_regs(cpu).reset();
             }

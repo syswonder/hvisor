@@ -123,7 +123,7 @@ int multiboot2_prepare_zone(zone_config_t *config, struct cJSON *root,
     int64_t gpa_to_hpa_offset = 0;
     for (uint32_t i = 0; i < config->num_memory_regions; i++) {
         memory_region_t *mem_region = &config->memory_regions[i];
-        if (mem_region->type == MEM_TYPE_RAM) {
+        if (mem_region->mem_type == MEM_TYPE_RAM) {
             gpa_to_hpa_offset = (int64_t)mem_region->physical_start -
                                 (int64_t)mem_region->virtual_start;
             break;

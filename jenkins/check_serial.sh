@@ -1,7 +1,7 @@
 #!/bin/sh
 # Non-interactive virtio-console check for inner zone (/dev/pts/x).
 # Usage: check_serial.sh <pts_dev> <log_file> [timeout_sec] [command...]
-# Relay: check_serial.sh --relay <pts_dev> <token> [character_delay]
+# Relay: check_serial.sh --relay <pts_dev> <token>
 
 set -eu
 export LC_ALL=C
@@ -9,7 +9,6 @@ export LC_ALL=C
 if [ "${1:-}" = "--relay" ]; then
     pts_dev=${2:?pts device required}
     token=${3:?relay token required}
-    delay=${4:-0}
     exec 3<>"$pts_dev"
     inner_settings=$(stty -g <&3)
     outer_settings=$(stty -g)
@@ -34,17 +33,7 @@ if [ "${1:-}" = "--relay" ]; then
     reader=$!
     while IFS= read -r line; do
         [ "$line" = "__HV_PTY_STOP_$token" ] && exit 0
-        if [ "$delay" = 0 ]; then
-            printf '%s\n' "$line" >&3
-        else
-            while [ -n "$line" ]; do
-                rest=${line#?}
-                printf '%s' "${line%"$rest"}" >&3
-                line=$rest
-                sleep "$delay"
-            done
-            printf '\n' >&3
-        fi
+        printf '%s\n' "$line" >&3
     done
     exit 0
 fi
@@ -77,6 +66,7 @@ while [ "$(date +%s)" -lt "$deadline" ]; do
     if has_console_ready; then
         break
     fi
+    # Some board images abort in libc when sleep parses a decimal argument.
     sleep 1
 done
 

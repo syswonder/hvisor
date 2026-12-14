@@ -15,7 +15,7 @@ bids:
       - KDIR=/home/light/DEMO/linux/linux-5.4
     tests:
       mode: qemu
-      uboot_cmd: bootm 0x40400000 - 0x40000000
+      prepare_method: debugfs
       zone1_commands:
         - 'test "$(uname -m)" = aarch64'
       cases:
@@ -121,7 +121,6 @@ bids:
       mode: qemu
       artifact_dir: qemu_asterinas
       zone1_name: asterinas
-      zone1_char_delay: 0.02
       cases:
         - zone0_start
         - asterinas_zone1_regression

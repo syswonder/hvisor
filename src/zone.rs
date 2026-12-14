@@ -958,8 +958,8 @@ pub fn zone_create(config: &HvZoneConfig) -> HvResult<Arc<Zone>> {
     zone.mmio_init(&config.arch_config);
 
     let mut cpu_num = 0;
-    for (guest_cpu, cpu_id) in config.cpus().iter().enumerate() {
-        if let Some(existing_zone) = get_cpu_data(*cpu_id as _).zone.clone() {
+    for (guest_cpu, cpu_id) in config.cpu_ids().enumerate() {
+        if let Some(existing_zone) = get_cpu_data(cpu_id as _).zone.clone() {
             return hv_result_err!(
                 EBUSY,
                 format!(
@@ -969,7 +969,7 @@ pub fn zone_create(config: &HvZoneConfig) -> HvResult<Arc<Zone>> {
                 )
             );
         }
-        let cpu_id = *cpu_id as usize;
+        let cpu_id = cpu_id as usize;
         let mut zone_inner = zone.write();
         zone_inner.cpu_set_mut().set_bit(cpu_id);
         // The config lists physical CPUs, while guests use dense CPU ids from
@@ -1099,14 +1099,7 @@ pub fn zone_create(config: &HvZoneConfig) -> HvResult<Arc<Zone>> {
     Ok(new_zone_pointer)
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, Debug)]
-pub struct ZoneInfo {
-    zone_id: u32,
-    cpus: u64,
-    name: [u8; CONFIG_NAME_MAXLEN],
-    is_err: u8,
-}
+pub use hvisor_abi::ZoneInfo;
 // Be careful about dead lock for zone.write()
 pub fn zone_error() {
     if is_this_root_zone() {

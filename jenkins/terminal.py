@@ -398,11 +398,11 @@ class Terminal:
         raise TerminalTimeoutError("timed out waiting for a new Zone 1 PTY")
 
     @contextmanager
-    def zone1_console(self, pts: str, *, char_delay: float = 0) -> Iterator[None]:
+    def zone1_console(self, pts: str) -> Iterator[None]:
         """Forward the Zone 0 terminal to its Zone 1 PTY until explicitly detached."""
         token = uuid.uuid4().hex[:12]
         offset = self.offset()
-        self.send(f"sh ./check_serial.sh --relay {pts} {token} {char_delay:g}")
+        self.send(f"sh ./check_serial.sh --relay {pts} {token}")
         if not self.wait_pattern(
             rf"__HV_PTY_READY_{token}\r*\n", timeout=15, from_offset=offset
         ):
@@ -446,23 +446,6 @@ class Terminal:
         self._ensure_open()
         payload = command.rstrip("\n") + "\n"
         self.backend.write(payload.encode(self.encoding, errors="replace"))
-
-    def send_one_by_one(
-        self,
-        command: str,
-        char_delay: float = 0.02,
-    ) -> None:
-        """Send a command one character at a time for lossy consoles.
-
-        Asterinas' virtio-console currently consumes one byte per interrupt, so
-        pasting a complete command can drop characters. This helper keeps the
-        command readable while avoiding that loss.
-        """
-        self._ensure_open()
-        for char in command.rstrip("\n"):
-            self.backend.write(char.encode(self.encoding, errors="replace"))
-            time.sleep(char_delay)
-        self.backend.write(b"\n")
 
     def read_for(
         self,

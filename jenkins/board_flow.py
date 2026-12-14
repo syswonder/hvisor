@@ -6,6 +6,7 @@ from __future__ import annotations
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import time
 import uuid
@@ -42,6 +43,34 @@ def logs_dir(cfg: dict[str, Any]) -> Path:
     path = Path(cfg["workspace"]) / "logs"
     path.mkdir(parents=True, exist_ok=True)
     return path
+
+
+def deploy_board_boot_files(cfg: dict[str, Any]) -> None:
+    """Install the files U-Boot will request while the caller holds the board lease."""
+    workspace = Path(cfg["workspace"])
+    artifacts = {
+        "hvisor.bin": workspace / ".tftp-staging/hvisor.bin",
+        "Image": workspace / cfg["zone0_image"],
+    }
+    for dtb in cfg["zone0_dtbs"]:
+        source = workspace / dtb
+        artifacts[source.name] = source
+    for source in artifacts.values():
+        if not source.is_file() or source.stat().st_size == 0:
+            raise FileNotFoundError(f"missing TFTP payload: {source}")
+
+    destination = Path(cfg["tftp_dir"])
+    print(f"[board] Deploy TFTP artifacts to {destination}", flush=True)
+    destination.mkdir(parents=True, exist_ok=True)
+    for entry in destination.iterdir():
+        if entry.is_file() and not entry.is_symlink():
+            entry.unlink()
+    for name, source in artifacts.items():
+        target = destination / name
+        # Exclusive creation also prevents overwriting a preexisting symlink.
+        with source.open("rb") as src, target.open("xb") as dst:
+            shutil.copyfileobj(src, dst)
+        target.chmod(0o644)
 
 
 def release_logs_ownership(cfg: dict[str, Any]) -> None:
@@ -121,28 +150,15 @@ def board_run(
             f"board command too long ({len(command)} > {MAX_BOARD_CMD_LEN}): {command!r}"
         )
     run_id = uuid.uuid4().hex[:4]
-    marker_needle = rf"__HV_M_{run_id}:\d+"
+    # A damaged echo can leave "__HV_M_<id>:0: not found" in a shell error.
+    marker_needle = rf"__HV_M_{run_id}:(\d+)\r*\n"
     offset = term.offset()
     term.send(f"{command}; echo __HV_M_{run_id}:$?")
 
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            break
-        if term.wait_pattern(
-            marker_needle, timeout=min(0.2, remaining), from_offset=offset
-        ):
-            chunk = term.tail_since(offset)
-            matches = [
-                m
-                for m in BOARD_CMD_MARKER_RE.finditer(chunk)
-                if m.group("run_id") == run_id
-            ]
-            if matches:
-                match = matches[-1]
-                rc = int(match.group("rc"))
-                return rc, chunk[: match.start()]
+    if term.wait_pattern(marker_needle, timeout=timeout, from_offset=offset):
+        chunk = term.tail_since(offset)
+        if match := re.search(marker_needle, chunk):
+            return int(match.group(1)), chunk[: match.start()]
 
     raise TerminalTimeoutError(
         f"timed out waiting for board command marker __HV_M_{run_id}",
@@ -175,6 +191,7 @@ def board_run_retry(
     last_exc: TerminalTimeoutError | None = None
     for attempt in range(retries + 1):
         if attempt > 0:
+            print(f"[board] {last_exc}, retry {attempt}/{retries}", flush=True)
             time.sleep(3.0)
         try:
             rc, output = board_run(term, command, timeout=timeout)
@@ -318,7 +335,9 @@ def check_login_tools(cfg: dict[str, Any], term: Terminal) -> None:
     missing: list[str] = []
     for tool in tools:
         name = str(tool)
-        rc, _ = board_run(
+        # A UART overrun can drop the reply marker. Only repeat the read-only
+        # probe on timeout. A nonzero exit status still means the tool is missing.
+        rc, _ = board_run_retry(
             term,
             f"command -v {shlex.quote(name)} >/dev/null",
             timeout=15.0,
@@ -740,7 +759,7 @@ def line_timeout(line: str) -> float:
 def zone1_session(cfg: dict[str, Any], term: Terminal, pts: str) -> Iterator[None]:
     """Run Zone 1 commands through its PTY over the existing Zone 0 terminal."""
     timeout = cfg["zone1_boot_timeout"]
-    with term.zone1_console(pts, char_delay=cfg["zone1_char_delay"]):
+    with term.zone1_console(pts):
         # A command receipt proves the inner shell is ready, including on
         # images whose prompts differ or are obscured by ANSI control codes.
         deadline = time.monotonic() + timeout

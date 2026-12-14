@@ -26,39 +26,38 @@ class Zone1RelayTests(unittest.TestCase):
         self.fail(f"missing relay marker {marker!r} in {output!r}")
 
     def test_zone1_input_output_and_terminal_restore(self):
-        for delay in ("0", "0.02"):
-            with self.subTest(delay=delay), ExitStack() as stack:
-                zone0, zone0_tty = pty.openpty()
-                zone1, zone1_tty = pty.openpty()
-                for fd in (zone0, zone0_tty, zone1, zone1_tty):
-                    stack.callback(os.close, fd)
-                tty.setraw(zone1_tty)
-                original_zone0 = termios.tcgetattr(zone0_tty)
-                original_zone1 = termios.tcgetattr(zone1_tty)
-                with subprocess.Popen(
-                    [
-                        "sh",
-                        str(SCRIPT),
-                        "--relay",
-                        os.ttyname(zone1_tty),
-                        "test",
-                        delay,
-                    ],
-                    stdin=zone0_tty,
-                    stdout=zone0_tty,
-                    stderr=zone0_tty,
-                ) as relay:
-                    try:
-                        self.read_until(zone0, b"__HV_PTY_READY_test")
-                        os.write(zone0, b"echo 42\n\n")
-                        self.read_until(zone1, b"echo 42\n\n")
-                        os.write(zone1, b"42\n")
-                        self.read_until(zone0, b"42")
-                        os.write(zone0, b"__HV_PTY_STOP_test\n")
-                        self.read_until(zone0, b"__HV_PTY_CLOSED_test")
-                        self.assertEqual(relay.wait(timeout=5), 0)
-                    finally:
-                        if relay.poll() is None:
-                            relay.terminate()
-                self.assertEqual(termios.tcgetattr(zone0_tty), original_zone0)
-                self.assertEqual(termios.tcgetattr(zone1_tty), original_zone1)
+        with ExitStack() as stack:
+            zone0, zone0_tty = pty.openpty()
+            zone1, zone1_tty = pty.openpty()
+            for fd in (zone0, zone0_tty, zone1, zone1_tty):
+                stack.callback(os.close, fd)
+            tty.setraw(zone1_tty)
+            original_zone0 = termios.tcgetattr(zone0_tty)
+            original_zone1 = termios.tcgetattr(zone1_tty)
+            with subprocess.Popen(
+                [
+                    "sh",
+                    str(SCRIPT),
+                    "--relay",
+                    os.ttyname(zone1_tty),
+                    "test",
+                ],
+                stdin=zone0_tty,
+                stdout=zone0_tty,
+                stderr=zone0_tty,
+            ) as relay:
+                try:
+                    self.read_until(zone0, b"__HV_PTY_READY_test")
+                    command = b"/test/run_regression_test.sh; echo __HV_M_abcd:$?\n\n"
+                    os.write(zone0, command)
+                    self.assertEqual(self.read_until(zone1, command), command)
+                    os.write(zone1, b"42\n")
+                    self.read_until(zone0, b"42")
+                    os.write(zone0, b"__HV_PTY_STOP_test\n")
+                    self.read_until(zone0, b"__HV_PTY_CLOSED_test")
+                    self.assertEqual(relay.wait(timeout=5), 0)
+                finally:
+                    if relay.poll() is None:
+                        relay.terminate()
+            self.assertEqual(termios.tcgetattr(zone0_tty), original_zone0)
+            self.assertEqual(termios.tcgetattr(zone1_tty), original_zone1)

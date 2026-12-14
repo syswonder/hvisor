@@ -17,6 +17,7 @@
 use crate::{
     arch::cpu::{cpuid_to_mpidr_affinity, this_cpu_id},
     consts::{MAX_CPU_NUM, MAX_ZONE_NUM, PAGE_SIZE},
+    device::irqchip::LPI_START,
     hypercall::SGI_IPI_ID,
     memory::Frame,
     zone::this_zone_id,
@@ -70,7 +71,10 @@ pub fn enable_ipi() {
         while gicr_waker.read_volatile() & 0x04 != 0 {}
 
         let gicr_igroupr0 = (base + GICR_IGROUPR) as *mut u32;
-        gicr_igroupr0.write_volatile(gicr_igroupr0.read_volatile() | (1 << SGI_IPI_ID));
+        // hvisor handles Group 1 interrupts, and guest writes to
+        // GICR_IGROUPR0 are not forwarded. Initialize the local
+        // interrupt groups explicitly instead of relying on firmware.
+        gicr_igroupr0.write_volatile(u32::MAX);
 
         let gicr_isenabler0 = (base + GICR_ISENABLER) as *mut u32;
         let gicr_ipriorityr0 = (base + GICR_IPRIORITYR) as *mut u32;
@@ -100,6 +104,10 @@ impl LpiPropTable {
             unsafe { ptr::read_volatile((host_gicd_base() + GICD_TYPER) as *const u32) };
         let id_bits = (gicd_typer >> 19) & 0x1f;
         let page_num: usize = ((1 << (id_bits + 1)) - 8192) / PAGE_SIZE;
+        assert!(
+            super::lpi::PT_LPI_SLOTS <= page_num * PAGE_SIZE,
+            "CONFIG_PASSTHROUGH_LPI_SLOTS exceeds the LPIs of GICD_TYPER.IDbits"
+        );
         let f = Frame::new_contiguous(page_num, 0).unwrap();
         let propreg = f.start_paddr() | 0x78f;
         for id in 0..MAX_CPU_NUM {
@@ -125,8 +133,8 @@ impl LpiPropTable {
         self.baser_list[zone_id]
     }
 
-    fn enable_one_lpi(&self, lpi: usize) {
-        let addr = self.phy_addr + lpi;
+    fn enable_one_lpi(&self, pintid: usize) {
+        let addr = self.phy_addr + (pintid - LPI_START);
         let val: u8 = 0b1;
         // no priority
         unsafe {
@@ -151,9 +159,9 @@ pub fn read_prop_baser() -> usize {
     lpt.read_prop_baser(this_zone_id())
 }
 
-pub fn enable_one_lpi(lpi: usize) {
+pub fn enable_one_lpi(pintid: usize) {
     let lpt = LPT.get().unwrap().lock();
-    lpt.enable_one_lpi(lpi);
+    lpt.enable_one_lpi(pintid);
 }
 
 pub struct GicrBaseLayout {

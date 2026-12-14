@@ -49,7 +49,8 @@ ifneq ($(ROOT),)
 CFLAGS += --sysroot=$(ROOT)
 endif
 
-include_dirs := -I$(COMMON_DIR)/include -I$(COMMON_DIR) \
+ABI_INCLUDE_DIR := $(ROOT_DIR)/../abi/include
+include_dirs := -I$(ABI_INCLUDE_DIR) -I$(COMMON_DIR)/include -I$(COMMON_DIR) \
                 -I$(TOOL_DIR)/include -I$(TOOL_DIR)/boot \
                 -I$(DAEMON_DIR)/include -I$(CJSON_DIR) -I$(TOOL_DIR)
 

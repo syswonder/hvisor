@@ -95,7 +95,7 @@ COLOR_RESET := $(shell tput sgr0)
 kconfig_python := tools/kconfig/.venv/bin/python
 
 # Targets
-.PHONY: all elf disa run gdb monitor clean clean-arch clean-hvisor tools rootfs vscode ci-run defconfig menuconfig savedefconfig ensure_config kconfig_venv check-hv-mem-overlap
+.PHONY: all elf disa run gdb monitor clean clean-arch clean-hvisor tools rootfs vscode ci-check ci-run defconfig menuconfig savedefconfig ensure_config kconfig_venv check-hv-mem-overlap
 
 # Config generation and defconfig mutate shared files. Keep prerequisites
 # serialized even when the user passes -j; cargo itself is still invoked once.
@@ -197,6 +197,9 @@ vscode: kconfig_venv
 
 elf: ensure_config gen_cargo_config
 	cargo build $(build_args)
+
+ci-check: ensure_config gen_cargo_config
+	cargo check $(build_args)
 
 disa:
 	readelf -a $(hvisor_elf) > hvisor-elf.txt

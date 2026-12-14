@@ -15,13 +15,14 @@
 //
 use alloc::sync::Arc;
 use core::fmt::{Debug, Formatter, Result};
-use core::sync::atomic::{fence, AtomicU64, AtomicU8, Ordering};
+use core::sync::atomic::{fence, AtomicU8, Ordering};
 use spin::Mutex;
 
 use crate::arch::{
     cpu::{store_cpu_pointer_to_reg, this_cpu_id, ArchCpu},
     ArchVcpu, GUEST_IRQ_NR, GUEST_LINES,
 };
+use crate::atomic_bits::{bitmap_words, AtomicBits};
 use crate::consts::{INVALID_ADDRESS, PER_CPU_ARRAY_PTR, PER_CPU_SIZE};
 use crate::memory::addr::VirtAddr;
 use crate::zone::Zone;
@@ -223,7 +224,7 @@ impl Debug for VcpuStateCell {
 }
 
 const GUEST_IRQ_WORD_BITS: usize = u64::BITS as usize;
-const GUEST_IRQ_WORDS: usize = (GUEST_IRQ_NR + 63) / 64;
+pub const GUEST_IRQ_WORDS: usize = bitmap_words(GUEST_IRQ_NR);
 
 const LINE_MASK: [u64; GUEST_IRQ_WORDS] = {
     let mut mask = [0; GUEST_IRQ_WORDS];
@@ -243,15 +244,15 @@ const LINE_MASK: [u64; GUEST_IRQ_WORDS] = {
 // Architecture-private metadata remains in `ArchVcpu`; this state is the
 // common producer/consumer contract.
 pub struct GuestCpuIrqState {
-    pending: [AtomicU64; GUEST_IRQ_WORDS],
-    line_dirty: [AtomicU64; GUEST_IRQ_WORDS],
+    pending: AtomicBits<GUEST_IRQ_WORDS>,
+    line_dirty: AtomicBits<GUEST_IRQ_WORDS>,
 }
 
 impl GuestCpuIrqState {
     pub const fn new() -> Self {
         Self {
-            pending: [const { AtomicU64::new(0) }; GUEST_IRQ_WORDS],
-            line_dirty: [const { AtomicU64::new(0) }; GUEST_IRQ_WORDS],
+            pending: AtomicBits::new(),
+            line_dirty: AtomicBits::new(),
         }
     }
 
@@ -263,17 +264,15 @@ impl GuestCpuIrqState {
     /// Set a level line and mark it dirty. Returns whether the level changed.
     pub fn set_level(&self, irq_id: usize, level: bool) -> bool {
         debug_assert!(Self::is_line(irq_id));
-        let word = irq_id / GUEST_IRQ_WORD_BITS;
-        let mask = 1u64 << (irq_id % GUEST_IRQ_WORD_BITS);
-        let old = if level {
-            self.pending[word].fetch_or(mask, Ordering::AcqRel)
+        let was_high = if level {
+            self.pending.test_and_set(irq_id)
         } else {
-            self.pending[word].fetch_and(!mask, Ordering::AcqRel)
+            self.pending.test_and_clear(irq_id)
         };
-        if (old & mask != 0) == level {
+        if was_high == level {
             return false;
         }
-        self.line_dirty[word].fetch_or(mask, Ordering::Release);
+        self.line_dirty.set(irq_id);
         true
     }
 
@@ -283,11 +282,11 @@ impl GuestCpuIrqState {
             if LINE_MASK[word] == 0 {
                 continue;
             }
-            let mut dirty = self.line_dirty[word].swap(0, Ordering::AcqRel);
+            let mut dirty = self.line_dirty.swap_word(word, 0);
             if dirty == 0 {
                 continue;
             }
-            let levels = self.pending[word].load(Ordering::Acquire);
+            let levels = self.pending.load_word(word);
             while dirty != 0 {
                 let bit = dirty.trailing_zeros() as usize;
                 dirty &= dirty - 1;
@@ -300,8 +299,7 @@ impl GuestCpuIrqState {
         if irq_id >= GUEST_IRQ_NR {
             return false;
         }
-        self.pending[irq_id / GUEST_IRQ_WORD_BITS]
-            .fetch_or(1u64 << (irq_id % GUEST_IRQ_WORD_BITS), Ordering::Release);
+        self.pending.set(irq_id);
         true
     }
 
@@ -311,7 +309,7 @@ impl GuestCpuIrqState {
     //
     // The architecture owns the number space and the install path.
     pub fn flush_pending_with(&self, mut install: impl FnMut(usize) -> bool) -> bool {
-        for word_index in 0..self.pending.len() {
+        for word_index in 0..GUEST_IRQ_WORDS {
             while let Some(irq_id) = self.claim_pending_irq(word_index) {
                 if install(irq_id) {
                     continue;
@@ -323,66 +321,49 @@ impl GuestCpuIrqState {
         false
     }
 
-    /// Atomically claim the lowest pending IRQ number in one bitmap word.
-    pub fn claim_pending_irq(&self, word_index: usize) -> Option<usize> {
-        let word = self.pending.get(word_index)?;
-        let edges = !LINE_MASK[word_index];
-        loop {
-            let old = word.load(Ordering::Acquire);
-            if old & edges == 0 {
-                return None;
-            }
-            let bit = (old & edges).trailing_zeros() as usize;
-            let mask = 1u64 << bit;
-            if word
-                .compare_exchange(old, old & !mask, Ordering::AcqRel, Ordering::Acquire)
-                .is_ok()
-            {
-                return Some(word_index * GUEST_IRQ_WORD_BITS + bit);
-            }
-        }
+    // Atomically claim the lowest pending edge in one bitmap word.
+    fn claim_pending_irq(&self, word_index: usize) -> Option<usize> {
+        self.pending
+            .claim_first_in(word_index, !LINE_MASK[word_index])
     }
 
     pub fn clear(&self, irq_id: usize) -> bool {
         if irq_id >= GUEST_IRQ_NR {
             return false;
         }
-        self.pending[irq_id / GUEST_IRQ_WORD_BITS]
-            .fetch_and(!(1u64 << (irq_id % GUEST_IRQ_WORD_BITS)), Ordering::AcqRel);
+        self.pending.clear(irq_id);
         true
     }
 
     pub fn clear_all(&self) {
         for word in 0..GUEST_IRQ_WORDS {
-            let old = self.pending[word].swap(0, Ordering::AcqRel);
-            if old & LINE_MASK[word] != 0 {
-                self.line_dirty[word].fetch_or(old & LINE_MASK[word], Ordering::Release);
+            let lines = self.pending.swap_word(word, 0) & LINE_MASK[word];
+            if lines != 0 {
+                self.line_dirty.or_word(word, lines);
             }
         }
     }
 
     pub fn has_pending_edges(&self) -> bool {
-        (0..GUEST_IRQ_WORDS)
-            .any(|word| self.pending[word].load(Ordering::Acquire) & !LINE_MASK[word] != 0)
+        (0..GUEST_IRQ_WORDS).any(|word| self.pending.load_word(word) & !LINE_MASK[word] != 0)
     }
 
     pub fn pending_mask(&self, first_irq: usize, count: usize) -> u64 {
         if count == 0 || count > GUEST_IRQ_WORD_BITS {
             return 0;
         }
+        let load = |word: usize| {
+            if word < GUEST_IRQ_WORDS {
+                self.pending.load_word(word)
+            } else {
+                0
+            }
+        };
         let word = first_irq / GUEST_IRQ_WORD_BITS;
         let offset = first_irq % GUEST_IRQ_WORD_BITS;
-        let mut value = self
-            .pending
-            .get(word)
-            .map(|pending| pending.load(Ordering::Acquire) >> offset)
-            .unwrap_or(0);
+        let mut value = load(word) >> offset;
         if offset != 0 {
-            value |= self
-                .pending
-                .get(word + 1)
-                .map(|pending| pending.load(Ordering::Acquire) << (GUEST_IRQ_WORD_BITS - offset))
-                .unwrap_or(0);
+            value |= load(word + 1) << (GUEST_IRQ_WORD_BITS - offset);
         }
         if count == GUEST_IRQ_WORD_BITS {
             value

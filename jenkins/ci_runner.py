@@ -8,6 +8,7 @@ import shlex
 import signal
 import subprocess
 import time
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, Callable
 
@@ -18,11 +19,13 @@ from board_flow import (
     board_zone1_start,
     boot_board_zone0_with_retry,
     close_board_terminal,
+    deploy_board_boot_files,
     get_board_terminal,
     logs_dir,
     release_logs_ownership,
     zone1_session,
 )
+from board_lease import board_lease
 from ci_config import bid_log_name, get_bid_entry, load_ci, parse_bid
 from terminal import Terminal, TerminalCommandError, TerminalTimeoutError
 
@@ -90,6 +93,22 @@ def run_and_print_quiet(
     if check_exit and rc != 0:
         raise TerminalCommandError(f"command failed with rc={rc}: {command}")
     return output, rc
+
+
+def run_and_print_quiet_raw(
+    term: Terminal,
+    command: str,
+    quiet_seconds: float = 1.0,
+    max_duration: float = 30.0,
+) -> str:
+    output = term.send_until_quiet(
+        command,
+        quiet_seconds=quiet_seconds,
+        max_duration=max_duration,
+    )
+    if output:
+        print(output, end="", flush=True)
+    return output
 
 
 def read_and_print_until_quiet(
@@ -176,12 +195,13 @@ def zone1_start(cfg: dict[str, Any], term: Terminal | None) -> int:
         return board_zone1_start(cfg, term)
     run_and_print_quiet(term, "cd /root", max_duration=15.0)
     previous = term.pts_paths()
-    run_and_print_quiet(
+    # Hypervisor boot logs share the serial stream with the shell and can
+    # split a command status marker. Verify startup with the zone list below.
+    run_and_print_quiet_raw(
         term,
         "./boot_zone1.sh",
         quiet_seconds=15,
         max_duration=120.0,
-        check_exit=False,
     )
     zone_list_out, _ = run_and_print_quiet(
         term, "./hvisor zone list", max_duration=15.0, check_exit=False
@@ -313,6 +333,9 @@ def parse_args() -> argparse.Namespace:
         description="Run BID test cases from jenkins/ci.yaml"
     )
     parser.add_argument("--bid", required=True, help="BID key in jenkins/ci.yaml")
+    parser.add_argument(
+        "--deploy-tftp", action="store_true", help="Publish boot files for a board run"
+    )
     return parser.parse_args()
 
 
@@ -364,9 +387,13 @@ def load_runtime_config(args: argparse.Namespace) -> dict[str, Any]:
         raise ValueError(
             f"{args.bid}: tests.zone1_commands must be single-line commands"
         )
-    zone1_char_delay = float(tests.get("zone1_char_delay", 0))
-    if not 0 <= zone1_char_delay <= 1:
-        raise ValueError(f"{args.bid}: tests.zone1_char_delay must be between 0 and 1")
+
+    kdir = Path(bid_entry["build_args"].get("KDIR", ""))
+    zone0_dtbs = (
+        [tests["zone0_dtb"]]
+        if tests.get("zone0_dtb")
+        else tests.get("zone0_dtbs") or []
+    )
     return {
         "bid": args.bid,
         "arch": arch,
@@ -377,6 +404,11 @@ def load_runtime_config(args: argparse.Namespace) -> dict[str, Any]:
         "hvisor_tool_path": hvisor_tool_path,
         "socket_path": str((cell_root / ".qemu" / "qemu.sock").resolve()),
         "serial_port": str(tests.get("serial", "/dev/null")),
+        "tftp_dir": str(
+            tests.get("tftp_dir") or os.environ.get("TFTP_DIR", "/home/light/tftp")
+        ),
+        "zone0_image": str(tests.get("zone0_image") or kdir / "arch/arm64/boot/Image"),
+        "zone0_dtbs": zone0_dtbs,
         "power_serial": str(tests.get("power_serial", "")).strip(),
         "power_channel": int(tests.get("power_channel", 4)),
         "baudrate": int(tests.get("baudrate", 1500000)),
@@ -390,7 +422,6 @@ def load_runtime_config(args: argparse.Namespace) -> dict[str, Any]:
         "zone0_shell_timeout": float(tests.get("zone0_shell_timeout", 180.0)),
         "zone1_name": str(tests.get("zone1_name", "linux2")),
         "zone1_commands": zone1_commands,
-        "zone1_char_delay": zone1_char_delay,
         "zone1_iterations": int(tests.get("zone1_iterations", 1)),
         "zone1_boot_timeout": float(tests.get("zone1_boot_timeout", 60.0)),
         "zone1_io_timeout": float(tests.get("zone1_io_timeout", 120.0)),
@@ -431,47 +462,65 @@ def build_terminal(cfg: dict[str, Any]) -> Terminal:
     )
 
 
+def run_cases(cfg: dict[str, Any]) -> int:
+    for case_name in cfg["cases"]:
+        case_fn = CASE_HANDLERS.get(case_name)
+        if case_fn is None:
+            available = ", ".join(sorted(CASE_HANDLERS))
+            raise SystemExit(f"unknown case '{case_name}', available: {available}")
+
+        term = (
+            get_board_terminal(cfg) if cfg["mode"] == "board" else cfg.get("_qemu_term")
+        )
+        if term is None and cfg["mode"] == "board" and case_name != "zone0_start":
+            term = build_terminal(cfg)
+            term.open()
+            cfg["_board_term"] = term
+
+        try:
+            rc = case_fn(cfg, term)
+        except (TerminalTimeoutError, TerminalCommandError) as exc:
+            print(f"[ci_runner] failed in case '{case_name}': {exc}", flush=True)
+            return 1
+        if rc != 0:
+            return rc
+        time.sleep(5.0)
+    return 0
+
+
+def interrupt_board_run(signum: int, _frame: object) -> None:
+    raise SystemExit(128 + signum)
+
+
 def main() -> int:
     args = parse_args()
     cfg = load_runtime_config(args)
     cfg["console_log"] = logs_dir(cfg) / bid_log_name(cfg["bid"])
     cfg["console_log"].write_text("", encoding="utf-8")
-    try:
-        for case_name in cfg["cases"]:
-            case_fn = CASE_HANDLERS.get(case_name)
-            if case_fn is None:
-                available = ", ".join(sorted(CASE_HANDLERS))
-                raise SystemExit(f"unknown case '{case_name}', available: {available}")
-
-            term = (
-                get_board_terminal(cfg)
-                if cfg["mode"] == "board"
-                else cfg.get("_qemu_term")
-            )
-            if term is None and cfg["mode"] == "board" and case_name != "zone0_start":
-                term = build_terminal(cfg)
-                term.open()
-                cfg["_board_term"] = term
-
-            try:
-                rc = case_fn(cfg, term)
-            except (TerminalTimeoutError, TerminalCommandError) as exc:
-                print(f"[ci_runner] failed in case '{case_name}': {exc}", flush=True)
-                return 1
-            if rc != 0:
-                return rc
-            time.sleep(5.0)
-        return 0
-    finally:
+    board = cfg["mode"] == "board"
+    if args.deploy_tftp and not board:
+        raise SystemExit("--deploy-tftp requires board mode")
+    if board:
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            signal.signal(sig, interrupt_board_run)
+    with board_lease(cfg) if board else nullcontext():
+        if args.deploy_tftp:
+            deploy_board_boot_files(cfg)
         try:
-            if qemu_term := cfg.get("_qemu_term"):
-                qemu_term.close()
-            close_board_terminal(cfg)
+            return run_cases(cfg)
         finally:
             try:
-                terminate_managed_process(cfg)
-                if cfg["mode"] == "board":
-                    board_power_off(cfg)
+                if board:
+                    try:
+                        close_board_terminal(cfg)
+                    finally:
+                        board_power_off(cfg)
+                else:
+                    try:
+                        if qemu_term := cfg.get("_qemu_term"):
+                            qemu_term.close()
+                    finally:
+                        terminate_managed_process(cfg)
             finally:
                 release_logs_ownership(cfg)
 

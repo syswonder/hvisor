@@ -14,7 +14,7 @@
 // Authors:
 //
 // Physical GICv3 interrupt entry: acknowledge, dispatch and deactivate.
-use super::lr::{handle_maintenance_interrupt, inject_irq, MAINTENANCE_INTERRUPT};
+use super::lr::{handle_maintenance_interrupt, handle_physical_irq, MAINTENANCE_INTERRUPT};
 use crate::arch::aarch64::sysreg::{read_sysreg, write_sysreg};
 use crate::device::irqchip::{is_lpi, is_sgi, is_spi};
 use crate::event::{check_events, dispatch_host_events};
@@ -73,12 +73,12 @@ pub fn gicv3_handle_irq_el1() {
 
             #[cfg(all(dwc_pcie, dwc_msi))]
             if irq_id != MAINTENANCE_INTERRUPT as usize && !is_dwc_msi_irq {
-                inject_irq(irq_id, true);
+                handle_physical_irq(irq_id);
             }
 
             #[cfg(not(all(dwc_pcie, dwc_msi)))]
             if irq_id != MAINTENANCE_INTERRUPT as usize {
-                inject_irq(irq_id, true);
+                handle_physical_irq(irq_id);
             }
 
             deactivate_irq(irq_id);

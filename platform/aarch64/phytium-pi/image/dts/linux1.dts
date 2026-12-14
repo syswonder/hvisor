@@ -1379,9 +1379,14 @@
 		#size-cells = <0x02>;
 		ranges;
 		
+		/*
+		 * hvisor image + heap, 4 x 512 KiB per-CPU areas and the 64 MiB
+		 * frame pool all live just after 0x90100000. Cover the whole
+		 * range so the root zone never allocates hvisor's pages.
+		 */
 		hvisor@90100000 {
 			no-map;
-			reg = <0x00 0x90100000 0x00 0x400000>;
+			reg = <0x00 0x90100000 0x00 0x5000000>;
 		};
 		dtbfile@90000000 {
 			no-map;
