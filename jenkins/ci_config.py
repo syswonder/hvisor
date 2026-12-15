@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +21,12 @@ def parse_bid(bid: str) -> tuple[str, str]:
     if len(parts) != 2 or not parts[0].strip() or not parts[1].strip():
         raise ValueError(f"invalid BID: {bid!r}")
     return parts[0].strip(), parts[1].strip()
+
+
+def bid_log_name(bid: str) -> str:
+    if not re.fullmatch(r"[A-Za-z0-9_-]+/[A-Za-z0-9_-]+", bid):
+        raise ValueError(f"invalid BID for console log: {bid!r}")
+    return f"{bid.replace('/', '__')}.log"
 
 
 def normalize_build_args(raw: list[Any] | None) -> dict[str, str]:
