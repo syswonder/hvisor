@@ -23,9 +23,8 @@ use crate::device::virtio_trampoline::{
     VirtioPCIHypercallOp, VIRTIO_BRIDGE, VIRTIO_PCI_BRIDGE, VIRTIO_PCI_HYPERCALL_VERSION,
 };
 use crate::error::HvResult;
-use crate::pci::pci_config::GLOBAL_PCIE_LIST;
 use crate::zone::{
-    add_zone, all_zones_info, clear_zone_boot_mode, find_zone, is_this_root_zone, remove_zone,
+    add_zone, all_zones_info, clear_zone_boot_mode, find_zone, is_this_root_zone, release_zone,
     set_zone_boot_mode, zone_create, ZoneInfo,
 };
 #[cfg(any(target_arch = "riscv64", target_arch = "x86_64"))]
@@ -392,28 +391,7 @@ impl<'a> HyperCall<'a> {
         });
 
         drop(zone_w);
-        #[cfg(any(target_arch = "riscv64", target_arch = "x86_64"))]
-        let irq_lifecycle = IrqLifecycleGuard::lock();
-        #[cfg(any(target_arch = "riscv64", target_arch = "x86_64"))]
-        zone.arch_irqchip_reset(&irq_lifecycle);
-        #[cfg(not(any(target_arch = "riscv64", target_arch = "x86_64")))]
-        zone.arch_irqchip_reset();
-
-        // Remove viommu instance related to this zone.
-        #[cfg(viommu)]
-        crate::device::iommu::viommu_remove(zone_id as usize);
-        drop(zone);
-
-        // Reset zone_id for all devices allocated to this zone
-        let pci_list = GLOBAL_PCIE_LIST.lock();
-        for (_bdf, dev) in pci_list.iter() {
-            if dev.get_zone_id() == Some(zone_id as u32) {
-                dev.set_zone_id(None);
-            }
-        }
-        drop(pci_list);
-
-        remove_zone(zone_id as _);
+        release_zone(zone);
         info!("zone {} has been shutdown", zone_id);
         HyperCallResult::Ok(0)
     }
