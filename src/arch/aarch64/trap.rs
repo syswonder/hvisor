@@ -17,7 +17,17 @@ use aarch64_cpu::{asm::wfi, registers::*};
 use bit_field::BitField;
 use core::arch::global_asm;
 
-use super::cpu::GeneralRegisters;
+use smccc::{
+    arch,
+    psci::{
+        self, AffinityState, Error as PsciError, LowestAffinityLevel, MigrateType, Version,
+        PSCI_AFFINITY_INFO_32, PSCI_AFFINITY_INFO_64, PSCI_CPU_OFF, PSCI_CPU_ON_32, PSCI_CPU_ON_64,
+        PSCI_CPU_SUSPEND_32, PSCI_CPU_SUSPEND_64, PSCI_FEATURES, PSCI_MIGRATE_INFO_TYPE,
+        PSCI_SYSTEM_OFF, PSCI_SYSTEM_RESET, PSCI_VERSION,
+    },
+};
+
+use super::cpu::{try_mpidr_to_cpuid, GeneralRegisters};
 use crate::arch::sysreg::smc_call;
 use crate::zone::zone_error;
 use crate::{
@@ -26,7 +36,7 @@ use crate::{
     device::irqchip::gic_handle_irq,
     event::{send_event, IPI_EVENT_SHUTDOWN, IPI_EVENT_WAKEUP},
     hypercall::{HyperCall, SGI_IPI_ID},
-    memory::{mmio_handle_access, MMIOAccess},
+    memory::{mmio_handle_access, GuestPhysAddr, MMIOAccess},
     zone::{is_this_root_zone, remove_zone},
 };
 
@@ -56,8 +66,6 @@ pub mod SmcType {
     pub const TOS_SC_END: u64 = 0x3F000000;
 }
 
-const PSCI_VERSION_1_1: u64 = 0x10001;
-const PSCI_TOS_NOT_PRESENT_MP: u64 = 2;
 const ARM_SMCCC_VERSION_1_1: u64 = 0x10001;
 
 #[allow(unused)]
@@ -73,29 +81,6 @@ pub fn install_trap_vector() {
 }
 
 // ----------------------------------------------
-
-#[allow(non_snake_case)]
-pub mod PsciFnId {
-    pub const PSCI_VERSION: u64 = 0x84000000;
-    pub const PSCI_CPU_SUSPEND_32: u64 = 0x84000001;
-    pub const PSCI_CPU_OFF_32: u64 = 0x84000002;
-    pub const PSCI_CPU_ON_32: u64 = 0x84000003;
-    pub const PSCI_AFFINITY_INFO_32: u64 = 0x84000004;
-    pub const PSCI_MIG_INFO_TYPE: u64 = 0x84000006;
-    pub const PSCI_SYSTEM_OFF: u64 = 0x84000008;
-    pub const PSCI_SYSTEM_RESET: u64 = 0x84000009;
-    pub const PSCI_FEATURES: u64 = 0x8400000a;
-
-    pub const PSCI_CPU_SUSPEND_64: u64 = 0xc4000001;
-    pub const PSCI_CPU_OFF_64: u64 = 0xc4000002;
-    pub const PSCI_CPU_ON_64: u64 = 0xc4000003;
-    pub const PSCI_AFFINITY_INFO_64: u64 = 0xc4000004;
-}
-#[allow(non_snake_case)]
-pub mod SMCccFnId {
-    pub const SMCCC_VERSION: u64 = 0x80000000;
-    pub const SMCCC_ARCH_FEATURES: u64 = 0x80000001;
-}
 
 #[allow(unused)]
 pub enum TrapReturn {
@@ -387,8 +372,17 @@ fn handle_smc(regs: &mut GeneralRegisters) {
     //    cpu_data.id, code, arg0, arg1, arg2
     //);
     let result = match code & SMC_TYPE_MASK {
-        SmcType::ARCH_SC => handle_arch_smc(regs, code, arg0, arg1, arg2),
-        SmcType::STANDARD_SC => handle_psci_smc(regs, code, arg0, arg1, arg2),
+        SmcType::ARCH_SC => handle_arch_smc(code, arg0, arg1, arg2),
+        SmcType::STANDARD_SC => match u32::try_from(code) {
+            Ok(func_id) => match handle_psci_smc(func_id, arg0, arg1, arg2) {
+                Ok(result) => result,
+                Err(e) => i64::from(e) as u64,
+            },
+            Err(_) => {
+                warn!("unsupported smc standard service {:#x?}", code);
+                ARM_SMCCC_NOT_SUPPORTED as u64
+            }
+        },
         SmcType::TOS_SC_START..=SmcType::TOS_SC_END | SmcType::SIP_SC => {
             let ret = smc_call(code, &regs.usr[1..18]);
             regs.usr[0] = ret[0];
@@ -407,134 +401,174 @@ fn handle_smc(regs: &mut GeneralRegisters) {
     arch_skip_instruction(regs); //skip the smc ins
 }
 
-fn psci_emulate_features_info(code: u64) -> u64 {
-    match code {
-        PsciFnId::PSCI_VERSION
-        | PsciFnId::PSCI_CPU_SUSPEND_32
-        | PsciFnId::PSCI_CPU_SUSPEND_64
-        | PsciFnId::PSCI_CPU_OFF_32
-        | PsciFnId::PSCI_CPU_ON_32
-        | PsciFnId::PSCI_CPU_ON_64
-        | PsciFnId::PSCI_AFFINITY_INFO_32
-        | PsciFnId::PSCI_AFFINITY_INFO_64
-        | PsciFnId::PSCI_FEATURES
-        | SMCccFnId::SMCCC_VERSION => 0,
-        _ => ARM_SMCCC_NOT_SUPPORTED as u64,
+fn psci_emulate_features_info(func_id: u64) -> Result<u64, PsciError> {
+    // Function IDs are 32-bit; anything wider cannot name a supported call.
+    let func_id = u32::try_from(func_id).map_err(|_| PsciError::NotSupported)?;
+    match func_id {
+        PSCI_VERSION
+        | PSCI_CPU_SUSPEND_32
+        | PSCI_CPU_SUSPEND_64
+        | PSCI_CPU_OFF
+        | PSCI_CPU_ON_32
+        | PSCI_CPU_ON_64
+        | PSCI_AFFINITY_INFO_32
+        | PSCI_AFFINITY_INFO_64
+        | PSCI_FEATURES
+        | arch::SMCCC_VERSION => Ok(0),
+        _ => Err(PsciError::NotSupported),
     }
 }
 
-fn psci_emulate_cpu_on(regs: &mut GeneralRegisters) -> u64 {
-    // Todo: Check if `cpu` is in the cpuset of current zone
-    let cpu = mpidr_to_cpuid(regs.usr[1]);
-    info!("psci: try to wake up cpu {}", cpu);
+/// A pCPU id that belongs to the calling zone.
+///
+/// Guests pass raw MPIDR values, so they are validated once at the PSCI entry
+/// point instead of being trusted by every handler.
+struct ZoneCpuId(usize);
 
-    let target_data = get_cpu_data(cpu as _);
+impl TryFrom<u64> for ZoneCpuId {
+    type Error = PsciError;
+
+    fn try_from(mpidr: u64) -> Result<Self, Self::Error> {
+        let cpu = try_mpidr_to_cpuid(mpidr).ok_or(PsciError::InvalidParameters)?;
+        this_zone()
+            .cpu_set()
+            .contains_cpu(cpu)
+            .then_some(Self(cpu))
+            .ok_or(PsciError::InvalidParameters)
+    }
+}
+
+/// PSCI 1.1 only defines lowest affinity level 0 (`All`) for AFFINITY_INFO.
+fn parse_affinity_level(raw: u64) -> Result<LowestAffinityLevel, PsciError> {
+    (raw == 0)
+        .then_some(LowestAffinityLevel::All)
+        .ok_or(PsciError::InvalidParameters)
+}
+
+fn psci_cpu_suspend(
+    _power_state: u32,
+    _entry_point: GuestPhysAddr,
+    _context_id: u64,
+) -> Result<u64, PsciError> {
+    wfi();
+    gic_handle_irq();
+    Ok(0)
+}
+
+fn psci_emulate_cpu_on(
+    cpu: ZoneCpuId,
+    entry_point: GuestPhysAddr,
+    _context_id: u64,
+) -> Result<u64, PsciError> {
+    info!("psci: try to wake up cpu {}", cpu.0);
+
+    let target_data = get_cpu_data(cpu.0);
     let _lock = target_data.ctrl_lock.lock();
 
-    if target_data.vcpu.state.is_stopped() {
-        target_data.cpu_on_entry = regs.usr[2] as _;
-        target_data.vcpu.clear_irq_state();
-        target_data.vcpu.state.store(VcpuState::Ready);
-        send_event(cpu as _, SGI_IPI_ID as _, IPI_EVENT_WAKEUP);
-    } else {
-        error!("psci: cpu {} already on", cpu);
-        return u64::MAX - 3;
-    };
-    drop(_lock);
+    if !target_data.vcpu.state.is_stopped() {
+        error!("psci: cpu {} already on", cpu.0);
+        return Err(PsciError::AlreadyOn);
+    }
 
-    0
+    target_data.cpu_on_entry = entry_point;
+    target_data.vcpu.clear_irq_state();
+    target_data.vcpu.state.store(VcpuState::Ready);
+    send_event(cpu.0, SGI_IPI_ID as _, IPI_EVENT_WAKEUP);
+    Ok(0)
 }
 
-fn handle_psci_smc(
-    regs: &mut GeneralRegisters,
-    code: u64,
-    arg0: u64,
-    _arg1: u64,
-    _arg2: u64,
-) -> u64 {
-    match code {
-        PsciFnId::PSCI_VERSION => PSCI_VERSION_1_1,
-        PsciFnId::PSCI_CPU_SUSPEND_32 | PsciFnId::PSCI_CPU_SUSPEND_64 => {
-            wfi();
-            gic_handle_irq();
-            0
-        }
-        PsciFnId::PSCI_CPU_OFF_32 | PsciFnId::PSCI_CPU_OFF_64 => {
-            todo!();
-        }
-        PsciFnId::PSCI_AFFINITY_INFO_32 | PsciFnId::PSCI_AFFINITY_INFO_64 => {
-            !get_cpu_data(arg0 as _).vcpu.state.is_online() as _
-        }
-        PsciFnId::PSCI_MIG_INFO_TYPE => PSCI_TOS_NOT_PRESENT_MP,
-        PsciFnId::PSCI_FEATURES => psci_emulate_features_info(regs.usr[1]),
-        PsciFnId::PSCI_CPU_ON_32 | PsciFnId::PSCI_CPU_ON_64 => psci_emulate_cpu_on(regs),
-        PsciFnId::PSCI_SYSTEM_RESET => {
-            if !is_this_root_zone() {
-                // SYSTEM_RESET resets the whole machine, not just the caller's
-                // zone, so only the root zone is allowed to trigger it. The
-                // function itself exists, the call is just not permitted, which
-                // is DENIED rather than NOT_SUPPORTED.
-                i64::from(smccc::psci::error::Error::Denied) as u64
-            } else {
-                info!("root zone requested system reset, forwarding to EL3");
-                // A real reset never returns. If it does, the machine is still
-                // running, so report a failure instead of telling the guest the
-                // reset succeeded. A PSCI error is passed through as-is.
-                match smccc::psci::system_reset::<smccc::Smc>() {
-                    Ok(()) => {
-                        error!("system reset returned without resetting the machine");
-                        i64::from(smccc::psci::error::Error::InternalFailure) as u64
-                    }
-                    Err(e) => i64::from(e) as u64,
-                }
-            }
-        }
-        PsciFnId::PSCI_SYSTEM_OFF => {
-            let zone = this_zone();
-            let zone_id = zone.id();
-            let is_root = is_this_root_zone();
+fn psci_affinity_info(cpu: ZoneCpuId, _level: LowestAffinityLevel) -> Result<u64, PsciError> {
+    let state = if get_cpu_data(cpu.0).vcpu.state.is_online() {
+        AffinityState::On
+    } else {
+        AffinityState::Off
+    };
+    Ok(state as u64)
+}
 
-            for cpu_id in zone.read().cpu_set().iter_except(this_cpu_data().id) {
-                let target_cpu = get_cpu_data(cpu_id);
-                let _lock = target_cpu.ctrl_lock.lock();
-                target_cpu.vcpu.clear_irq_state();
-                target_cpu.zone = None;
-                send_event(cpu_id, SGI_IPI_ID as _, IPI_EVENT_SHUTDOWN);
-            }
+fn psci_system_reset() -> Result<u64, PsciError> {
+    if !is_this_root_zone() {
+        // SYSTEM_RESET resets the whole machine, not just the caller's
+        // zone, so only the root zone is allowed to trigger it. The
+        // function itself exists, the call is just not permitted, which
+        // is DENIED rather than NOT_SUPPORTED.
+        return Err(PsciError::Denied);
+    }
 
-            {
-                let cpu_data = this_cpu_data();
-                let _lock = cpu_data.ctrl_lock.lock();
-                cpu_data.vcpu.clear_irq_state();
-                cpu_data.zone = None;
-            }
-            drop(zone);
-            remove_zone(zone_id);
-
-            if is_root {
-                smccc::psci::system_off::<smccc::Smc>().unwrap();
-            }
-
-            this_cpu_data().arch_cpu.idle();
+    info!("root zone requested system reset, forwarding to EL3");
+    // A real reset never returns. If it does, the machine is still
+    // running, so report a failure instead of telling the guest the
+    // reset succeeded. A PSCI error is passed through as-is.
+    match psci::system_reset::<smccc::Smc>() {
+        Ok(()) => {
+            error!("system reset returned without resetting the machine");
+            Err(PsciError::InternalFailure)
         }
+        Err(e) => Err(e),
+    }
+}
 
+fn psci_system_off() -> ! {
+    let zone = this_zone();
+    let zone_id = zone.id();
+    let is_root = is_this_root_zone();
+
+    for cpu_id in zone.read().cpu_set().iter_except(this_cpu_data().id) {
+        let target_cpu = get_cpu_data(cpu_id);
+        let _lock = target_cpu.ctrl_lock.lock();
+        target_cpu.vcpu.clear_irq_state();
+        target_cpu.zone = None;
+        send_event(cpu_id, SGI_IPI_ID as _, IPI_EVENT_SHUTDOWN);
+    }
+
+    {
+        let cpu_data = this_cpu_data();
+        let _lock = cpu_data.ctrl_lock.lock();
+        cpu_data.vcpu.clear_irq_state();
+        cpu_data.zone = None;
+    }
+    drop(zone);
+    remove_zone(zone_id);
+
+    if is_root {
+        psci::system_off::<smccc::Smc>().unwrap();
+    }
+
+    this_cpu_data().arch_cpu.idle();
+}
+
+fn handle_psci_smc(func_id: u32, arg0: u64, arg1: u64, arg2: u64) -> Result<u64, PsciError> {
+    match func_id {
+        PSCI_VERSION => Ok(u32::from(Version { major: 1, minor: 1 }) as u64),
+        PSCI_CPU_SUSPEND_32 | PSCI_CPU_SUSPEND_64 => {
+            psci_cpu_suspend(arg0 as u32, arg1 as GuestPhysAddr, arg2)
+        }
+        PSCI_CPU_OFF => todo!(),
+        PSCI_CPU_ON_32 | PSCI_CPU_ON_64 => {
+            psci_emulate_cpu_on(arg0.try_into()?, arg1 as GuestPhysAddr, arg2)
+        }
+        PSCI_AFFINITY_INFO_32 | PSCI_AFFINITY_INFO_64 => {
+            psci_affinity_info(arg0.try_into()?, parse_affinity_level(arg1)?)
+        }
+        PSCI_MIGRATE_INFO_TYPE => Ok(MigrateType::MigrationNotRequired as u64),
+        PSCI_FEATURES => psci_emulate_features_info(arg0),
+        PSCI_SYSTEM_RESET => psci_system_reset(),
+        PSCI_SYSTEM_OFF => psci_system_off(),
         _ => {
-            warn!("unsupported smc standard service {:#x?}", code);
-            ARM_SMCCC_NOT_SUPPORTED as u64
+            warn!("unsupported smc standard service {:#x?}", func_id);
+            Err(PsciError::NotSupported)
         }
     }
 }
 
-fn handle_arch_smc(
-    _regs: &mut GeneralRegisters,
-    code: u64,
-    _arg0: u64,
-    _arg1: u64,
-    _arg2: u64,
-) -> u64 {
-    match code {
-        SMCccFnId::SMCCC_VERSION => ARM_SMCCC_VERSION_1_1,
-        SMCccFnId::SMCCC_ARCH_FEATURES => ARM_SMCCC_NOT_SUPPORTED as u64,
+fn handle_arch_smc(code: u64, _arg0: u64, _arg1: u64, _arg2: u64) -> u64 {
+    let Ok(func_id) = u32::try_from(code) else {
+        warn!("unsupported ARM smc service {:#x?}", code);
+        return ARM_SMCCC_NOT_SUPPORTED as u64;
+    };
+    match func_id {
+        arch::SMCCC_VERSION => ARM_SMCCC_VERSION_1_1,
+        arch::SMCCC_ARCH_FEATURES => ARM_SMCCC_NOT_SUPPORTED as u64,
         _ => {
             warn!("unsupported ARM smc service {:#x?}", code);
             ARM_SMCCC_NOT_SUPPORTED as u64
