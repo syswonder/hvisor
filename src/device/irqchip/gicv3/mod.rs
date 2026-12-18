@@ -185,7 +185,7 @@ pub fn gicc_init() {
     info!("gicc init done, sdei_ver = {}", sdei_ver);
 }
 
-fn gicv3_clear_pending_irqs() {
+pub(super) fn gicv3_clear_pending_irqs() {
     let vtr = read_sysreg!(ich_vtr_el2) as usize;
     for i in 0..list_regs_num() {
         write_lr(i, 0) //clear lr
