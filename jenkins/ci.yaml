@@ -54,11 +54,43 @@ bids:
   #       - network_and_trans
   #       - zone1_start
 
+  - bid: aarch64/rk3588-seaway-smoke
+    tests:
+      mode: board
+      enabled: true
+      boot_source: local_fit
+      serial: /dev/serial/by-id/usb-FTDI_FT232R_USB_UART_A50285BI-if00-port0
+      baudrate: 1500000
+      power_serial: /dev/serial/by-path/pci-0000:00:14.0-usb-0:9:1.0-port0
+      power_channel: 3
+      local_fit:
+        path: /root/fitImage
+        sha256: 12dbbebe399dd5d49a0ffbf70d3792c448fdf6a7a30a541d2b7cd2ba6e152fe0
+      uboot_interrupt_pattern: '(?m)^(?:DDR .*fwver:|U-Boot SPL )'
+      uboot_ready_pattern: '(?m)^=>[ \t]*\r*$'
+      uboot_autoboot_window: 30
+      uboot_cmds:
+        - ext4load mmc 0:6 0x20000000 {fit_path}
+        - imxtract 0x20000000 root_linux 0x09400000
+        - bootm 0x20000000 -
+      zone0_ready_pattern: 'root@SeawayHyper:[^\r\n]*#'
+      zone0_shell_timeout: 300
+      login_tools: [id, sha256sum, systemctl, sync]
+      deploy:
+        board_ip: 192.168.30.202
+        board_iface: eth1
+        host_ip: 192.168.30.200
+      cases:
+        - zone0_start
+        - login
+
   - bid: aarch64/phytium-pi
     build_args:
       - KDIR=/home/light/DEMO/linux/kernel-5.10
     tests:
       mode: board
+      # The SEAWAY board is using relay channel 3.
+      enabled: false
       serial: /dev/serial/by-path/pci-0000:00:14.0-usb-0:7:1.0-port0
       power_serial: /dev/serial/by-path/pci-0000:00:14.0-usb-0:10:1.0-port0
       power_channel: 3

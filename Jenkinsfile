@@ -279,10 +279,11 @@ def runMatrixTests() {
     def mode = (bidCfg.tests?.mode ?: '').toString().trim()
     echo "Run tests via ci_runner [BID=${env.BID}, mode=${mode}]"
     if (mode == 'board') {
+        def deployArg = bidCfg.tests.boot_source == 'local_fit' ? '' : '--deploy-tftp'
         sh """
             export TERM=\${TERM:-xterm}
             sudo -E python3 jenkins/ci_runner.py \
-                --bid "${env.BID}" --deploy-tftp
+                --bid "${env.BID}" ${deployArg}
         """
     } else {
         sh """
@@ -309,14 +310,19 @@ def runMatrixCell(String bid, Map profile) {
                 syncWorkspaceTo(matrixCellDir())
             }
             dir(matrixCellDir()) {
-                stage("${bid} / Compile") {
-                    compileMatrixCell()
-                }
-                stage("${bid} / Build hvisor-tool") {
-                    buildMatrixTool()
-                }
-                stage("${bid} / Prepare test") {
-                    prepareMatrixTest()
+                def bidCfg = getBidConfig(loadCiYaml(), bid)
+                if (bidCfg.tests.boot_source == 'local_fit') {
+                    echo "CI_BOARD_SMOKE [BID=${bid}]: using the preinstalled FIT"
+                } else {
+                    stage("${bid} / Compile") {
+                        compileMatrixCell()
+                    }
+                    stage("${bid} / Build hvisor-tool") {
+                        buildMatrixTool()
+                    }
+                    stage("${bid} / Prepare test") {
+                        prepareMatrixTest()
+                    }
                 }
                 stage("${bid} / Run test cases") {
                     runMatrixTests()
@@ -420,12 +426,14 @@ def runBoundedMatrix() {
     ).readLines()
     def bids = []
     for (def entry : loadCiYaml().bids) {
-        if (entry?.tests != null) {
+        if (entry?.tests != null && entry.tests.enabled != false) {
             def bid = (entry.bid ?: '').toString().trim()
-            def arch = parseBid(bid).arch
-            def board = platformBoard(bid, entry.platform_board?.toString() ?: '')
-            if (!compileBids.contains("${arch}/${board}".toString())) {
-                error("jenkins/ci.yaml BID ${bid} maps to ${arch}/${board}, missing platform defconfig")
+            if (entry.tests.boot_source != 'local_fit') {
+                def arch = parseBid(bid).arch
+                def board = platformBoard(bid, entry.platform_board?.toString() ?: '')
+                if (!compileBids.contains("${arch}/${board}".toString())) {
+                    error("jenkins/ci.yaml BID ${bid} maps to ${arch}/${board}, missing platform defconfig")
+                }
             }
             bids.add(bid)
         }

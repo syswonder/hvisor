@@ -187,7 +187,10 @@ def zone0_start(cfg: dict[str, Any], term: Terminal | None) -> int:
             )
         return 0
     if cfg["mode"] == "board":
-        log_path = logs_dir(cfg) / "zone0_console.log"
+        log_name = "zone0_console.log"
+        if cfg.get("boot_source") == "local_fit":
+            log_name = cfg["bid"].replace("/", "__") + ".log"
+        log_path = logs_dir(cfg) / log_name
         log_path.write_text("", encoding="utf-8")
         board_term = build_terminal(cfg, log_path)
         board_term.open()
@@ -504,6 +507,42 @@ def load_runtime_config(args: argparse.Namespace) -> dict[str, Any]:
     if not cases:
         raise SystemExit(f"no test cases configured for bid '{args.bid}'")
 
+    boot_source = tests.get("boot_source", "tftp")
+    power_serial = str(tests.get("power_serial") or "").strip()
+    power_channel = tests.get("power_channel", 4)
+    uboot_cmds = tests.get("uboot_cmds") or []
+    local_fit = tests.get("local_fit") or {}
+    if boot_source not in ("tftp", "local_fit"):
+        raise SystemExit(f"{args.bid}: unknown boot_source {boot_source!r}")
+    if boot_source == "local_fit":
+        if mode != "board":
+            raise SystemExit(f"{args.bid}: local FIT boot requires board mode")
+        channels = ("1", "2", "3", "4")
+        if not power_serial or str(tests.get("power_channel")) not in channels:
+            raise SystemExit(
+                f"{args.bid}: configure the verified power_serial and power_channel"
+            )
+        if not isinstance(local_fit, dict) or not (
+            re.fullmatch(r"/[A-Za-z0-9_./-]+", str(local_fit.get("path", "")))
+            and re.fullmatch(r"[0-9a-f]{64}", str(local_fit.get("sha256", "")))
+        ):
+            raise SystemExit(f"{args.bid}: local_fit requires a path and SHA-256")
+        if (
+            not isinstance(uboot_cmds, list)
+            or len(uboot_cmds) < 2
+            or not all(
+                isinstance(command, str) and command.strip() for command in uboot_cmds
+            )
+            or "{fit_path}" not in uboot_cmds[0]
+            or not tests.get("uboot_interrupt_pattern")
+        ):
+            raise SystemExit(
+                f"{args.bid}: configure local FIT U-Boot commands and interrupt pattern"
+            )
+        uboot_cmds = [
+            command.replace("{fit_path}", local_fit["path"]) for command in uboot_cmds
+        ]
+
     cell_root = Path.cwd()
     hvisor_tool_path = os.environ.get("HVISOR_TOOL_PATH", "").strip()
     if not hvisor_tool_path:
@@ -531,6 +570,8 @@ def load_runtime_config(args: argparse.Namespace) -> dict[str, Any]:
         "board": board,
         "mode": mode,
         "cases": cases,
+        "boot_source": boot_source,
+        "local_fit": local_fit,
         "workspace": cell_root,
         "hvisor_tool_path": hvisor_tool_path,
         "socket_path": str((cell_root / ".qemu" / "qemu.sock").resolve()),
@@ -540,17 +581,19 @@ def load_runtime_config(args: argparse.Namespace) -> dict[str, Any]:
         ),
         "zone0_image": str(tests.get("zone0_image") or kdir / "arch/arm64/boot/Image"),
         "zone0_dtbs": zone0_dtbs,
-        "power_serial": str(tests.get("power_serial", "")).strip(),
-        "power_channel": int(tests.get("power_channel", 4)),
+        "power_serial": power_serial,
+        "power_channel": int(power_channel),
         "baudrate": int(tests.get("baudrate", 1500000)),
         "uboot_cmd": str(tests.get("uboot_cmd", "")).strip(),
-        "uboot_cmds": tests.get("uboot_cmds") or [],
+        "uboot_cmds": uboot_cmds,
+        "uboot_interrupt_pattern": str(tests.get("uboot_interrupt_pattern") or ""),
         "uboot_ready_pattern": str(tests.get("uboot_ready_pattern", "")).strip(),
         "uboot_prompt_timeout": uboot_prompt,
         "uboot_step_timeout": uboot_step,
         "uboot_autoboot_window": float(tests.get("uboot_autoboot_window", 0.0)),
         "zone0_ready_pattern": str(tests.get("zone0_ready_pattern", "")).strip(),
         "zone0_shell_timeout": float(tests.get("zone0_shell_timeout", 180.0)),
+        "login_tools": tests.get("login_tools"),
         "zone1_iterations": int(tests.get("zone1_iterations", 1)),
         "zone1_boot_timeout": float(tests.get("zone1_boot_timeout", 60.0)),
         "zone1_io_timeout": float(tests.get("zone1_io_timeout", 120.0)),
@@ -574,7 +617,7 @@ def load_runtime_config(args: argparse.Namespace) -> dict[str, Any]:
         "zone1_dtb": str(deploy.get("zone1_dtb", "")).strip(),
         "scp_tmp_dir": scp_tmp_dir,
         "scp_tmp_file": f"{scp_tmp_dir}/f",
-        "retry_zone0": 2,
+        "retry_zone0": 0 if boot_source == "local_fit" else 2,
         "retry_network": 2,
         "retry_zone1": 1,
     }
@@ -651,6 +694,18 @@ def main() -> int:
     board = cfg["mode"] == "board"
     if args.deploy_tftp and not board:
         raise SystemExit("--deploy-tftp requires board mode")
+    if cfg["boot_source"] == "local_fit":
+        if args.deploy_tftp:
+            raise SystemExit("--deploy-tftp is incompatible with local FIT boot")
+        console = Path(cfg["serial_port"])
+        relay = Path(cfg["power_serial"])
+        for device in (console, relay):
+            if not device.is_char_device():
+                raise SystemExit(f"board serial device unavailable: {device}")
+        if console.resolve() == relay.resolve():
+            raise SystemExit(
+                "board console and relay must use different serial devices"
+            )
     if board:
         for sig in (signal.SIGTERM, signal.SIGINT):
             signal.signal(sig, interrupt_board_run)

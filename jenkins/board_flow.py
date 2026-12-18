@@ -315,8 +315,75 @@ def send_board_uboot_commands(cfg: dict[str, Any], term: Terminal) -> None:
             board_wait_uboot_prompt(term, uboot_ready, timeout=step_timeout)
 
 
+def boot_local_fit(cfg: dict[str, Any], term: Terminal, power_offset: int) -> None:
+    shell = zone0_ready_pattern(cfg)
+    timeout = cfg["zone0_shell_timeout"]
+    firmware = cfg["uboot_interrupt_pattern"]
+    prompt_timeout = cfg["uboot_prompt_timeout"]
+    print("[board] waiting for the default eMMC boot", flush=True)
+    if not term.wait_pattern(
+        firmware, timeout=prompt_timeout, from_offset=power_offset
+    ):
+        raise TerminalTimeoutError("no boot firmware output after relay power cycle")
+    boot_start = re.search(firmware, term.tail_since(power_offset))
+    assert boot_start is not None
+    if not term.wait_pattern(
+        shell, timeout=timeout, from_offset=power_offset + boot_start.end()
+    ):
+        raise TerminalTimeoutError("timed out waiting for the default eMMC boot")
+
+    fit = cfg["local_fit"]
+    checksum_line = shlex.quote(f"{fit['sha256']}  {fit['path']}")
+    board_run_check(term, f"echo {checksum_line} | sha256sum -c -")
+    print(f"[board] verified SHA-256 of {fit['path']}", flush=True)
+    board_run_check(term, "sync")
+
+    reboot_offset = term.offset()
+    term.send("systemctl reboot")
+    if not term.wait_pattern(
+        firmware,
+        timeout=prompt_timeout,
+        from_offset=reboot_offset,
+    ):
+        raise TerminalTimeoutError("timed out waiting for boot firmware after reboot")
+
+    prompt = cfg["uboot_ready_pattern"]
+    deadline = time.monotonic() + cfg["uboot_autoboot_window"]
+    # Start during early firmware output, before the zero-second countdown.
+    while time.monotonic() < deadline:
+        term.send("\x03", end="")
+        if term.wait_pattern(prompt, timeout=0.05, from_offset=reboot_offset):
+            break
+    else:
+        raise TerminalTimeoutError("timed out interrupting autoboot with Ctrl+C")
+
+    commands = cfg["uboot_cmds"]
+    step_timeout = cfg["uboot_step_timeout"]
+    for command in commands[:-1]:
+        marker = f"__CI_UBOOT_{uuid.uuid4().hex[:4]}"
+        result = rf"(?m)^{marker}:([01])\r*$"
+        offset = term.offset()
+        term.send(f"if {command}; then echo {marker}:0; else echo {marker}:1; fi")
+        if not term.wait_pattern(result, timeout=step_timeout, from_offset=offset):
+            raise TerminalTimeoutError(f"timed out checking U-Boot command: {command}")
+        if not re.search(rf"(?m)^{marker}:0\r*$", term.tail_since(offset)):
+            raise TerminalCommandError(f"U-Boot command failed: {command}")
+        if not term.wait_pattern(prompt, timeout=step_timeout, from_offset=offset):
+            raise TerminalTimeoutError(f"no U-Boot prompt after: {command}")
+
+    offset = term.offset()
+    term.send(commands[-1])
+    if not term.wait_pattern(shell, timeout=timeout, from_offset=offset):
+        raise TerminalTimeoutError("timed out waiting for Zone 0 after local FIT boot")
+    print("[board] Zone 0 reached from the preinstalled FIT", flush=True)
+
+
 def boot_board_zone0(cfg: dict[str, Any], term: Terminal) -> None:
+    offset = term.offset()
     board_power_cycle(cfg)
+    if cfg.get("boot_source") == "local_fit":
+        boot_local_fit(cfg, term, offset)
+        return
     send_board_uboot_commands(cfg, term)
     timeout = float(cfg.get("zone0_shell_timeout", 180.0))
     if not term.wait_pattern(zone0_ready_pattern(cfg), timeout=timeout):
@@ -816,6 +883,8 @@ def boot_board_zone0_with_retry(cfg: dict[str, Any], term: Terminal) -> None:
 def board_login(cfg: dict[str, Any], term: Terminal) -> int:
     prepare_board_shell(cfg, term)
     check_login_tools(cfg, term)
+    if cfg.get("boot_source") == "local_fit":
+        board_run_check(term, "sync")
     return 0
 
 
