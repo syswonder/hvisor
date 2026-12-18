@@ -52,6 +52,12 @@ impl FeatureSet {
         }
     }
 
+    pub fn remove(&mut self, bit: u32) {
+        if let Some(bank) = self.banks.get_mut((bit / 32) as usize) {
+            *bank &= !(1 << (bit % 32));
+        }
+    }
+
     pub fn contains(&self, bit: u32) -> bool {
         self.banks
             .get((bit / 32) as usize)
@@ -109,6 +115,7 @@ impl DeviceStatus {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct NotifyData {
     pub queue_index: u16,
+    pub queue_epoch: u32,
     pub raw: u32,
 }
 
@@ -127,6 +134,7 @@ pub struct QueueConfig {
     pub avail: u64,
     pub used: u64,
     pub ready: bool,
+    pub epoch: u32,
 }
 
 /// Optional shared-memory region exposed by a device.

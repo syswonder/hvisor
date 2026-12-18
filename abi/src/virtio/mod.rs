@@ -21,6 +21,7 @@
 //! The module is intentionally excluded from the generated C header until the
 //! C-visible naming/export policy is settled.
 
+pub mod backend;
 pub mod mmio;
 pub mod pci;
 pub mod queue;

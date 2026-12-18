@@ -19,6 +19,9 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::Command;
 
+use hvisor_abi::virtio::backend::{
+    self, VirtioBackendHeader, VirtioBackendMsg, VirtioBackendTarget,
+};
 use hvisor_abi::virtio::{spec, VirtqAvail, VirtqDesc, VirtqUsed, VirtqUsedElem};
 use hvisor_abi::*;
 
@@ -69,6 +72,27 @@ fn virtio_abi_layouts() {
     assert_eq!(spec::feature::VERSION_1, 32);
     assert_eq!(spec::status::DRIVER_OK, 4);
     assert_eq!(spec::VIRTIO_VENDOR_ID, 0x4856_4953);
+}
+
+#[test]
+fn backend_protocol_layout() {
+    assert_eq!(size_of::<VirtioBackendHeader>(), 40);
+    assert_eq!(offset_of!(VirtioBackendHeader, sequence), 8);
+    assert_eq!(offset_of!(VirtioBackendHeader, target), 12);
+    assert_eq!(offset_of!(VirtioBackendHeader, queue_index), 28);
+    assert_eq!(offset_of!(VirtioBackendHeader, queue_epoch), 32);
+    assert_eq!(size_of::<VirtioBackendTarget>(), 16);
+    assert_eq!(size_of::<backend::VirtioBackendConfigAccess>(), 20);
+    assert_eq!(size_of::<backend::VirtioBackendConfigChanged>(), 4);
+    assert_eq!(size_of::<backend::VirtioBackendDeviceDescriptor>(), 92);
+    assert_eq!(size_of::<backend::VirtioBackendQueueConfig>(), 32);
+    assert_eq!(size_of::<backend::VirtioBackendPayload>(), 96);
+    assert_eq!(size_of::<backend::VirtioBackendMsg>(), 136);
+    assert_eq!(offset_of!(VirtioBackendMsg, payload), 40);
+    assert_eq!(backend::VIRTIO_BACKEND_MESSAGE_SIZE, 136);
+    assert_eq!(backend::VIRTIO_BACKEND_ABI_VERSION, 1);
+    assert_eq!(backend::op::GET_DESCRIPTOR, 1);
+    assert_eq!(backend::op::COMPLETION, 0x1003);
 }
 
 #[test]

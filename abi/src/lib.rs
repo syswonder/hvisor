@@ -25,8 +25,8 @@
 //!   virtio-mmio bridge, IVC).
 //! - `uapi`: Linux kernel driver (`hvisor.ko` / `ivc.ko`) to userspace ioctl
 //!   argument structures.
-//! - `virtio`: guest-visible VirtIO transport interface definitions (register
-//!   layouts, feature/status bits, virtqueue memory layout).
+//! - `virtio`: guest-visible VirtIO transport definitions and the private
+//!   hvisor-to-backend control protocol.
 
 #![no_std]
 

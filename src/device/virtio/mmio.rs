@@ -20,7 +20,7 @@
 //! configuration. It deliberately does not parse virtqueue descriptors:
 //! that data-plane work belongs to the backend.
 
-use alloc::{boxed::Box, sync::Arc, vec::Vec};
+use alloc::{boxed::Box, sync::Arc, vec, vec::Vec};
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use hvisor_abi::virtio::mmio::{
@@ -44,6 +44,8 @@ struct MmioSharedState {
     zone_id: u32,
     irq_id: u32,
     interrupt: Mutex<InterruptState>,
+    ready_queues: Mutex<Vec<u64>>,
+    queue_epochs: Mutex<Vec<u32>>,
     config_generation: AtomicU32,
     generation: AtomicU32,
     status: Mutex<u8>,
@@ -64,11 +66,31 @@ impl VirtioTransportHandle for MmioTransportHandle {
         self.shared.zone_id
     }
 
-    fn signal_used(&self, _queue: u16) {
+    fn device_epoch(&self) -> u32 {
+        self.generation
+    }
+
+    fn signal_used(&self, queue: u16, queue_epoch: u32) {
+        let mut interrupt = self.shared.interrupt.lock();
         if self.shared.generation.load(Ordering::Acquire) != self.generation {
             return;
         }
-        let mut interrupt = self.shared.interrupt.lock();
+        let current = DeviceStatus::from_bits(*self.shared.status.lock());
+        if !current.contains(status::DRIVER_OK) || current.contains(status::FAILED) {
+            return;
+        }
+        let ready = self.shared.ready_queues.lock();
+        let ready = ready
+            .get(queue as usize / 64)
+            .map(|bits| bits & (1u64 << (queue as usize % 64)) != 0)
+            .unwrap_or(false);
+        if !ready {
+            return;
+        }
+        let epoch = self.shared.queue_epochs.lock();
+        if epoch.get(queue as usize).copied() != Some(queue_epoch) {
+            return;
+        }
         interrupt.status |= INT_VRING;
         if !interrupt.asserted {
             interrupt.asserted = true;
@@ -79,11 +101,11 @@ impl VirtioTransportHandle for MmioTransportHandle {
     }
 
     fn notify_config_changed(&self) {
+        let mut interrupt = self.shared.interrupt.lock();
         if self.shared.generation.load(Ordering::Acquire) != self.generation {
             return;
         }
         self.shared.config_generation.fetch_add(1, Ordering::AcqRel);
-        let mut interrupt = self.shared.interrupt.lock();
         interrupt.status |= INT_CONFIG;
         if !interrupt.asserted {
             interrupt.asserted = true;
@@ -94,11 +116,19 @@ impl VirtioTransportHandle for MmioTransportHandle {
     }
 
     fn signal_needs_reset(&self) {
+        let mut interrupt = self.shared.interrupt.lock();
         if self.shared.generation.load(Ordering::Acquire) != self.generation {
             return;
         }
         *self.shared.status.lock() |= status::DEVICE_NEEDS_RESET;
-        self.notify_config_changed();
+        self.shared.config_generation.fetch_add(1, Ordering::AcqRel);
+        interrupt.status |= INT_CONFIG;
+        if !interrupt.asserted {
+            interrupt.asserted = true;
+            self.shared
+                .irq_sink
+                .assert_irq(self.shared.zone_id, self.shared.irq_id);
+        }
     }
 }
 
@@ -139,6 +169,8 @@ impl MmioTransport {
                 status: 0,
                 asserted: false,
             }),
+            ready_queues: Mutex::new(vec![0; (num_queues as usize).div_ceil(64)]),
+            queue_epochs: Mutex::new(vec![0; num_queues as usize]),
             config_generation: AtomicU32::new(0),
             generation: AtomicU32::new(0),
             status: Mutex::new(0),
@@ -161,6 +193,13 @@ impl MmioTransport {
         DeviceStatus::from_bits(*self.shared.status.lock())
     }
 
+    fn offered_features(&self) -> FeatureSet {
+        let mut features = self.device.device_features();
+        // The transport does not implement the SUSPEND state machine yet.
+        features.remove(feature::SUSPEND);
+        features
+    }
+
     fn queue(&self, index: u16) -> Option<&QueueConfig> {
         self.queues.get(index as usize)
     }
@@ -170,6 +209,7 @@ impl MmioTransport {
     }
 
     fn new_handle(&self) -> Arc<dyn VirtioTransportHandle> {
+        let _interrupt = self.shared.interrupt.lock();
         let generation = self
             .shared
             .generation
@@ -202,8 +242,7 @@ impl MmioTransport {
             reg::DEVICE_ID => self.shared.device_id as u64,
             reg::VENDOR_ID => self.device.vendor_id() as u64,
             reg::DEVICE_FEATURES => self
-                .device
-                .device_features()
+                .offered_features()
                 .bank(self.device_features_sel as usize) as u64,
             reg::DEVICE_FEATURES_SEL => self.device_features_sel as u64,
             reg::DRIVER_FEATURES => {
@@ -319,14 +358,63 @@ impl MmioTransport {
                 }
             }
             reg::QUEUE_READY => {
-                let config = if let Some(queue) = self.queues.get_mut(self.queue_sel as usize) {
-                    queue.ready = value == 1;
-                    Some(*queue)
-                } else {
-                    None
-                };
+                let (config, previous_ready, previous_epoch) =
+                    if let Some(queue) = self.queues.get_mut(self.queue_sel as usize) {
+                        let previous_ready = queue.ready;
+                        let previous_epoch = queue.epoch;
+                        let ready = value == 1;
+                        if ready != previous_ready {
+                            queue.epoch = queue.epoch.wrapping_add(1);
+                        }
+                        queue.ready = ready;
+                        (Some(*queue), previous_ready, previous_epoch)
+                    } else {
+                        (None, false, 0)
+                    };
                 if let Some(config) = config {
-                    self.device.queue_ready(config)?;
+                    {
+                        let _interrupt = self.shared.interrupt.lock();
+                        let word = config.index as usize / 64;
+                        if let Some(bits) = self.shared.ready_queues.lock().get_mut(word) {
+                            if config.ready {
+                                *bits |= 1u64 << (config.index as usize % 64);
+                            } else {
+                                *bits &= !(1u64 << (config.index as usize % 64));
+                            }
+                        }
+                        if let Some(epoch) = self
+                            .shared
+                            .queue_epochs
+                            .lock()
+                            .get_mut(config.index as usize)
+                        {
+                            *epoch = config.epoch;
+                        }
+                    }
+                    if let Err(err) = self.device.queue_ready(config) {
+                        if let Some(queue) = self.queues.get_mut(config.index as usize) {
+                            queue.ready = previous_ready;
+                            queue.epoch = previous_epoch;
+                        }
+                        let _interrupt = self.shared.interrupt.lock();
+                        let word = config.index as usize / 64;
+                        if let Some(bits) = self.shared.ready_queues.lock().get_mut(word) {
+                            if previous_ready {
+                                *bits |= 1u64 << (config.index as usize % 64);
+                            } else {
+                                *bits &= !(1u64 << (config.index as usize % 64));
+                            }
+                        }
+                        if let Some(epoch) = self
+                            .shared
+                            .queue_epochs
+                            .lock()
+                            .get_mut(config.index as usize)
+                        {
+                            *epoch = previous_epoch;
+                        }
+                        return Err(err);
+                    }
                 }
             }
             reg::QUEUE_NOTIFY => {
@@ -337,22 +425,23 @@ impl MmioTransport {
                     && !current.contains(status::DEVICE_NEEDS_RESET)
                 {
                     let queue = (value & 0xffff) as u16;
-                    if self
-                        .queues
-                        .get(queue as usize)
-                        .map(|q| q.ready)
-                        .unwrap_or(false)
-                    {
-                        if let Err(err) = self.device.notify_queue(
-                            queue,
-                            NotifyData {
-                                queue_index: queue,
-                                raw: value,
-                            },
-                        ) {
-                            self.shared.generation.fetch_add(1, Ordering::AcqRel);
-                            *self.shared.status.lock() |= status::DEVICE_NEEDS_RESET;
-                            return Err(err);
+                    if let Some(config) = self.queues.get(queue as usize).copied() {
+                        if config.ready {
+                            if let Err(err) = self.device.notify_queue(
+                                queue,
+                                NotifyData {
+                                    queue_index: queue,
+                                    queue_epoch: config.epoch,
+                                    raw: value,
+                                },
+                            ) {
+                                {
+                                    let _interrupt = self.shared.interrupt.lock();
+                                    self.shared.generation.fetch_add(1, Ordering::AcqRel);
+                                    *self.shared.status.lock() |= status::DEVICE_NEEDS_RESET;
+                                }
+                                return Err(err);
+                            }
                         }
                     }
                 }
@@ -416,13 +505,42 @@ impl MmioTransport {
                     && value & 1 != 0
                     && self.queue(self.queue_sel).is_some() =>
             {
-                self.device.reset_queue(self.queue_sel)?;
-                if let Some(queue) = self.queues.get_mut(self.queue_sel as usize) {
+                let queue_index = self.queue_sel;
+                let previous_epoch = self
+                    .queues
+                    .get(queue_index as usize)
+                    .map(|queue| queue.epoch)
+                    .unwrap_or(0);
+                let epoch = previous_epoch.wrapping_add(1);
+                {
+                    let _interrupt = self.shared.interrupt.lock();
+                    let word = queue_index as usize / 64;
+                    if let Some(bits) = self.shared.ready_queues.lock().get_mut(word) {
+                        *bits &= !(1u64 << (queue_index as usize % 64));
+                    }
+                    if let Some(current) = self
+                        .shared
+                        .queue_epochs
+                        .lock()
+                        .get_mut(queue_index as usize)
+                    {
+                        *current = epoch;
+                    }
+                }
+                if let Some(queue) = self.queues.get_mut(queue_index as usize) {
+                    queue.ready = false;
+                    queue.epoch = epoch;
+                }
+                self.device.reset_queue(queue_index)?;
+                let config = if let Some(queue) = self.queues.get_mut(queue_index as usize) {
                     queue.desc = 0;
                     queue.avail = 0;
                     queue.used = 0;
-                    queue.ready = false;
-                    let config = *queue;
+                    Some(*queue)
+                } else {
+                    None
+                };
+                if let Some(config) = config {
                     self.device.queue_ready(config)?;
                 }
             }
@@ -441,7 +559,7 @@ impl MmioTransport {
         let mut next = DeviceStatus::from_bits(new_bits);
 
         if next.contains(status::FEATURES_OK) && !old.contains(status::FEATURES_OK) {
-            let offered = self.device.device_features();
+            let offered = self.offered_features();
             let accepted = self.driver_features.intersect(&offered);
             if !self.driver_features.is_subset_of(&offered)
                 || self.device.finalize_features(&accepted).is_err()
@@ -452,28 +570,65 @@ impl MmioTransport {
             }
         }
 
+        // The transport does not implement suspend yet and does not expose
+        // VIRTIO_F_SUSPEND, so a guest cannot validly set this bit.
+        next.remove(status::SUSPEND);
+
+        if next.contains(status::FAILED) && self.activated {
+            {
+                let _interrupt = self.shared.interrupt.lock();
+                self.shared.generation.fetch_add(1, Ordering::AcqRel);
+            }
+            self.device.reset();
+            self.activated = false;
+        }
+
         if next.contains(status::DRIVER_OK) && !self.activated {
             if !next.contains(status::FEATURES_OK) || next.contains(status::FAILED) {
                 next.remove(status::DRIVER_OK);
             } else {
+                // Publish DRIVER_OK before handing the handle to the backend.
+                // A backend may complete synchronously inside activate(); those
+                // completions are legal once the guest has written DRIVER_OK.
+                {
+                    let _interrupt = self.shared.interrupt.lock();
+                    let mut current = self.shared.status.lock();
+                    let mut bits = next.bits();
+                    if *current & status::DEVICE_NEEDS_RESET != 0 {
+                        bits |= status::DEVICE_NEEDS_RESET;
+                    }
+                    *current = bits;
+                }
                 let handle = self.new_handle();
                 if let Err(err) = self.device.activate(handle, self.queues.clone()) {
+                    {
+                        let _interrupt = self.shared.interrupt.lock();
+                        self.shared.generation.fetch_add(1, Ordering::AcqRel);
+                    }
                     self.activated = false;
                     next.remove(status::DRIVER_OK);
                     next.insert(status::FAILED);
-                    *self.shared.status.lock() = next.bits();
+                    {
+                        let _interrupt = self.shared.interrupt.lock();
+                        *self.shared.status.lock() = next.bits();
+                    }
                     self.device.set_status(next);
                     return Err(err);
                 }
                 self.activated = true;
             }
         } else if !next.contains(status::DRIVER_OK) && self.activated {
+            {
+                let _interrupt = self.shared.interrupt.lock();
+                self.shared.generation.fetch_add(1, Ordering::AcqRel);
+            }
             self.device.reset();
             self.activated = false;
         }
 
         let mut bits = next.bits();
         {
+            let _interrupt = self.shared.interrupt.lock();
             let mut current = self.shared.status.lock();
             if *current & status::DEVICE_NEEDS_RESET != 0 {
                 bits |= status::DEVICE_NEEDS_RESET;
@@ -485,7 +640,25 @@ impl MmioTransport {
     }
 
     pub fn reset(&mut self) {
-        self.shared.generation.fetch_add(1, Ordering::AcqRel);
+        {
+            let mut interrupt = self.shared.interrupt.lock();
+            self.shared.generation.fetch_add(1, Ordering::AcqRel);
+            *self.shared.status.lock() = 0;
+            for word in self.shared.ready_queues.lock().iter_mut() {
+                *word = 0;
+            }
+            for epoch in self.shared.queue_epochs.lock().iter_mut() {
+                *epoch = 0;
+            }
+            self.shared.config_generation.store(0, Ordering::Release);
+            interrupt.status = 0;
+            if interrupt.asserted {
+                interrupt.asserted = false;
+                self.shared
+                    .irq_sink
+                    .deassert_irq(self.shared.zone_id, self.shared.irq_id);
+            }
+        }
         self.device.reset();
         self.activated = false;
         self.device_features_sel = 0;
@@ -493,38 +666,37 @@ impl MmioTransport {
         self.driver_features = FeatureSet::EMPTY;
         self.queue_sel = 0;
         self.shm_sel = 0;
-        *self.shared.status.lock() = 0;
-        let mut interrupt = self.shared.interrupt.lock();
-        interrupt.status = 0;
-        if interrupt.asserted {
-            interrupt.asserted = false;
-            self.shared
-                .irq_sink
-                .deassert_irq(self.shared.zone_id, self.shared.irq_id);
-        }
-        drop(interrupt);
-        self.shared.config_generation.store(0, Ordering::Release);
         for queue in &mut self.queues {
             queue.size = 0;
             queue.desc = 0;
             queue.avail = 0;
             queue.used = 0;
             queue.ready = false;
+            queue.epoch = 0;
         }
     }
 
     pub fn close(&mut self) {
-        self.shared.generation.fetch_add(1, Ordering::AcqRel);
+        {
+            let mut interrupt = self.shared.interrupt.lock();
+            self.shared.generation.fetch_add(1, Ordering::AcqRel);
+            *self.shared.status.lock() = 0;
+            for word in self.shared.ready_queues.lock().iter_mut() {
+                *word = 0;
+            }
+            for epoch in self.shared.queue_epochs.lock().iter_mut() {
+                *epoch = 0;
+            }
+            self.shared.config_generation.store(0, Ordering::Release);
+            interrupt.status = 0;
+            if interrupt.asserted {
+                interrupt.asserted = false;
+                self.shared
+                    .irq_sink
+                    .deassert_irq(self.shared.zone_id, self.shared.irq_id);
+            }
+        }
         self.device.close();
         self.activated = false;
-        *self.shared.status.lock() = 0;
-        let mut interrupt = self.shared.interrupt.lock();
-        interrupt.status = 0;
-        if interrupt.asserted {
-            interrupt.asserted = false;
-            self.shared
-                .irq_sink
-                .deassert_irq(self.shared.zone_id, self.shared.irq_id);
-        }
     }
 }

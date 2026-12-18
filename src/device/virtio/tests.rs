@@ -20,6 +20,9 @@
 use alloc::{boxed::Box, sync::Arc, vec::Vec};
 use core::sync::atomic::{AtomicU32, Ordering};
 
+use hvisor_abi::virtio::backend::{
+    self as abi_backend, VirtioBackendTarget, VirtioBackendZoneInstance,
+};
 use hvisor_abi::virtio::mmio::{
     reg, INT_CONFIG, INT_VRING, MMIO_CONFIG_SPACE, MMIO_MAGIC_VALUE, MMIO_VERSION_MODERN,
 };
@@ -27,6 +30,11 @@ use hvisor_abi::virtio::spec::{feature, status};
 
 use crate::error::HvResult;
 
+use super::backend::{
+    msg_ack, msg_activate, msg_completion, msg_config_changed, msg_config_read, msg_config_write,
+    msg_config_write_ack, msg_features_accepted, msg_get_descriptor, msg_queue_config,
+    msg_queue_notify, msg_queue_reset,
+};
 use super::mmio::MmioTransport;
 use super::spec::{DeviceStatus, FeatureSet, NotifyData, QueueConfig};
 use super::transport::{IrqSink, VirtioDevice, VirtioTransportHandle};
@@ -72,10 +80,26 @@ struct MockDevice {
     shared: Arc<spin::Mutex<MockState>>,
     num_queues: u16,
     max_queue_size: u16,
+    signal_on_activate: bool,
 }
 
 impl MockDevice {
     fn new(features: FeatureSet) -> (Self, Arc<spin::Mutex<MockState>>) {
+        Self::new_with_activate_signal(features, false)
+    }
+
+    fn new_with_activate_signal(
+        features: FeatureSet,
+        signal_on_activate: bool,
+    ) -> (Self, Arc<spin::Mutex<MockState>>) {
+        Self::new_with_queues(features, signal_on_activate, 2)
+    }
+
+    fn new_with_queues(
+        features: FeatureSet,
+        signal_on_activate: bool,
+        num_queues: u16,
+    ) -> (Self, Arc<spin::Mutex<MockState>>) {
         let shared = Arc::new(spin::Mutex::new(MockState {
             features,
             config: [0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88],
@@ -91,8 +115,9 @@ impl MockDevice {
         (
             Self {
                 shared: shared.clone(),
-                num_queues: 2,
+                num_queues,
                 max_queue_size: 16,
+                signal_on_activate,
             },
             shared,
         )
@@ -146,10 +171,15 @@ impl VirtioDevice for MockDevice {
         handle: Arc<dyn VirtioTransportHandle>,
         queues: Vec<QueueConfig>,
     ) -> HvResult {
+        let epoch = queues.first().map(|queue| queue.epoch).unwrap_or(0);
         let mut state = self.shared.lock();
         state.activated = true;
         state.queues = queues;
-        state.handle = Some(handle);
+        state.handle = Some(handle.clone());
+        drop(state);
+        if self.signal_on_activate {
+            handle.signal_used(0, epoch);
+        }
         Ok(())
     }
 
@@ -189,11 +219,24 @@ fn features() -> FeatureSet {
 }
 
 fn make_transport() -> (MmioTransport, Arc<spin::Mutex<MockState>>, Arc<MockIrq>) {
-    let (device, state) = MockDevice::new(features());
+    make_transport_with_features(features(), false)
+}
+
+fn make_transport_with_features(
+    features: FeatureSet,
+    signal_on_activate: bool,
+) -> (MmioTransport, Arc<spin::Mutex<MockState>>, Arc<MockIrq>) {
+    let (device, state) = MockDevice::new_with_activate_signal(features, signal_on_activate);
     let irq = MockIrq::new();
     let sink: Arc<dyn IrqSink> = irq.clone();
     let transport = MmioTransport::new(Box::new(device), 1, 0x42, sink);
     (transport, state, irq)
+}
+
+fn make_transport_with_activate_signal(
+    signal_on_activate: bool,
+) -> (MmioTransport, Arc<spin::Mutex<MockState>>, Arc<MockIrq>) {
+    make_transport_with_features(features(), signal_on_activate)
 }
 
 fn negotiate_version_1(transport: &mut MmioTransport) {
@@ -363,7 +406,7 @@ fn virtio_mmio_stale_handle_after_reset() {
         .unwrap();
     let handle = state.lock().handle.clone().unwrap();
     transport.write(reg::STATUS, 0, 4).unwrap();
-    handle.signal_used(0);
+    handle.signal_used(0, 0);
     assert_eq!(transport.read(reg::INTERRUPT_STATUS, 4), 0);
     assert_eq!(irq.asserts.load(Ordering::Acquire), 0);
 }
@@ -372,6 +415,8 @@ fn virtio_mmio_stale_handle_after_reset() {
 fn virtio_mmio_interrupt_status_and_ack() {
     let (mut transport, state, irq) = make_transport();
     negotiate_version_1(&mut transport);
+    transport.write(reg::QUEUE_SEL, 0, 4).unwrap();
+    transport.write(reg::QUEUE_READY, 1, 4).unwrap();
     transport
         .write(
             reg::STATUS,
@@ -381,7 +426,13 @@ fn virtio_mmio_interrupt_status_and_ack() {
         .unwrap();
 
     let handle = state.lock().handle.clone().unwrap();
-    handle.signal_used(0);
+    let epoch = state
+        .lock()
+        .queues
+        .first()
+        .map(|queue| queue.epoch)
+        .unwrap_or(0);
+    handle.signal_used(0, epoch);
     assert_eq!(transport.read(reg::INTERRUPT_STATUS, 4), INT_VRING as u64);
     assert_eq!(irq.asserts.load(Ordering::Acquire), 1);
     transport
@@ -406,4 +457,252 @@ fn virtio_mmio_config_space_and_reset() {
     transport.write(reg::STATUS, 0, 4).unwrap();
     assert_eq!(transport.status(), DeviceStatus::EMPTY);
     assert_eq!(state.lock().reset_count, 1);
+}
+
+#[test_case]
+fn backend_protocol_queue_messages() {
+    let target = VirtioBackendTarget {
+        instance: VirtioBackendZoneInstance {
+            zone_id: 1,
+            generation: 7,
+        },
+        device_id: 2,
+        device_epoch: 4,
+    };
+    let config = QueueConfig {
+        index: 1,
+        size: 8,
+        desc: 0x1000,
+        avail: 0x2000,
+        used: 0x3000,
+        ready: true,
+        epoch: 5,
+    };
+
+    let message = msg_queue_config(target, 11, &config);
+    assert_eq!(
+        message.header.abi_version,
+        abi_backend::VIRTIO_BACKEND_ABI_VERSION
+    );
+    assert_eq!(message.header.op, abi_backend::op::QUEUE_CONFIG);
+    assert_eq!(message.header.sequence, 11);
+    assert_eq!(message.header.queue_index, 1);
+    assert_eq!(message.header.queue_epoch, 5);
+    assert_eq!(message.header.target.device_epoch, 4);
+    let payload = unsafe { message.payload.queue_config };
+    assert_eq!(payload.size, 8);
+    assert_eq!(payload.flags & abi_backend::queue_flags::READY, 1);
+    assert_eq!(payload.desc, 0x1000);
+    assert_eq!(payload.avail, 0x2000);
+    assert_eq!(payload.used, 0x3000);
+
+    let message = msg_queue_notify(
+        target,
+        NotifyData {
+            queue_index: 1,
+            queue_epoch: 5,
+            raw: 0x55,
+        },
+    );
+    assert_eq!(message.header.op, abi_backend::op::QUEUE_NOTIFY);
+    assert_eq!(message.header.queue_epoch, 5);
+    assert_eq!(unsafe { message.payload.queue_notify }.data, 0x55);
+    assert_eq!(
+        msg_activate(target, 12).header.op,
+        abi_backend::op::ACTIVATE
+    );
+    assert_eq!(
+        msg_ack(target, 12, abi_backend::status::OK).header.op,
+        abi_backend::op::ACK
+    );
+    assert_eq!(msg_get_descriptor(target, 9).header.sequence, 9);
+
+    let completion = msg_completion(target, 1, 5, 42);
+    assert_eq!(completion.header.op, abi_backend::op::COMPLETION);
+    assert_eq!(completion.header.sequence, 42);
+    assert_eq!(completion.header.queue_epoch, 5);
+
+    let reset = msg_queue_reset(target, 43, 1, 6);
+    assert_eq!(reset.header.op, abi_backend::op::QUEUE_RESET);
+    assert_eq!(reset.header.sequence, 43);
+    assert_eq!(reset.header.queue_epoch, 6);
+}
+
+#[test_case]
+fn backend_protocol_features_and_config() {
+    let target = VirtioBackendTarget {
+        instance: VirtioBackendZoneInstance {
+            zone_id: 1,
+            generation: 7,
+        },
+        device_id: 2,
+        device_epoch: 4,
+    };
+    let mut features = FeatureSet::EMPTY;
+    features.insert(feature::VERSION_1);
+    let message = msg_features_accepted(target, 13, &features);
+    assert_eq!(message.header.op, abi_backend::op::FEATURES_ACCEPTED);
+    assert_eq!(message.header.sequence, 13);
+    assert_eq!(unsafe { message.payload.features }.features[1], 1);
+
+    let read = msg_config_read(target, 3, 4, 4, 7);
+    assert_eq!(read.header.op, abi_backend::op::CONFIG_READ);
+    assert_eq!(read.header.sequence, 3);
+    let config = unsafe { read.payload.config };
+    assert_eq!(config.offset, 4);
+    assert_eq!(config.config_revision, 7);
+
+    let write = msg_config_write(target, 4, 0, &[0xaa, 0xbb], 8);
+    let payload = unsafe { write.payload.config };
+    assert_eq!(write.header.op, abi_backend::op::CONFIG_WRITE);
+    assert_eq!(payload.is_write, 1);
+    assert_eq!(payload.len, 2);
+    assert_eq!(payload.config_revision, 8);
+    assert_eq!(&payload.data[..2], &[0xaa, 0xbb]);
+    assert_eq!(
+        msg_config_write_ack(target, 4, abi_backend::status::OK)
+            .header
+            .op,
+        abi_backend::op::CONFIG_WRITE_ACK
+    );
+
+    let changed = msg_config_changed(target, 11);
+    assert_eq!(changed.header.op, abi_backend::op::CONFIG_CHANGED);
+    assert_eq!(
+        unsafe { changed.payload.config_changed }.config_revision,
+        11
+    );
+}
+
+#[test_case]
+fn virtio_mmio_clearing_driver_ok_invalidates_handle() {
+    let (mut transport, state, irq) = make_transport();
+    negotiate_version_1(&mut transport);
+    transport
+        .write(
+            reg::STATUS,
+            (status::ACKNOWLEDGE | status::DRIVER | status::FEATURES_OK | status::DRIVER_OK) as u64,
+            4,
+        )
+        .unwrap();
+    let handle = state.lock().handle.clone().unwrap();
+    transport
+        .write(
+            reg::STATUS,
+            (status::ACKNOWLEDGE | status::DRIVER | status::FEATURES_OK) as u64,
+            4,
+        )
+        .unwrap();
+    handle.signal_used(0, 0);
+    assert_eq!(transport.read(reg::INTERRUPT_STATUS, 4), 0);
+    assert_eq!(irq.asserts.load(Ordering::Acquire), 0);
+}
+
+#[test_case]
+fn virtio_mmio_completion_requires_ready_queue() {
+    let (mut transport, state, irq) = make_transport();
+    negotiate_version_1(&mut transport);
+    transport.write(reg::QUEUE_SEL, 0, 4).unwrap();
+    transport.write(reg::QUEUE_READY, 1, 4).unwrap();
+    transport
+        .write(
+            reg::STATUS,
+            (status::ACKNOWLEDGE | status::DRIVER | status::FEATURES_OK | status::DRIVER_OK) as u64,
+            4,
+        )
+        .unwrap();
+    let handle = state.lock().handle.clone().unwrap();
+    transport.write(reg::QUEUE_READY, 0, 4).unwrap();
+    let epoch = state
+        .lock()
+        .queues
+        .first()
+        .map(|queue| queue.epoch)
+        .unwrap_or(0);
+    handle.signal_used(0, epoch);
+    assert_eq!(transport.read(reg::INTERRUPT_STATUS, 4), 0);
+    assert_eq!(irq.asserts.load(Ordering::Acquire), 0);
+}
+
+#[test_case]
+fn virtio_mmio_completion_during_activate() {
+    let (mut transport, _state, irq) = make_transport_with_activate_signal(true);
+    negotiate_version_1(&mut transport);
+    transport.write(reg::QUEUE_SEL, 0, 4).unwrap();
+    transport.write(reg::QUEUE_NUM, 8, 4).unwrap();
+    transport.write(reg::QUEUE_READY, 1, 4).unwrap();
+    transport
+        .write(
+            reg::STATUS,
+            (status::ACKNOWLEDGE | status::DRIVER | status::FEATURES_OK | status::DRIVER_OK) as u64,
+            4,
+        )
+        .unwrap();
+    assert_eq!(transport.read(reg::INTERRUPT_STATUS, 4), INT_VRING as u64);
+    assert_eq!(irq.asserts.load(Ordering::Acquire), 1);
+}
+
+#[test_case]
+fn virtio_mmio_masks_suspend_feature() {
+    let mut offered = features();
+    offered.insert(feature::SUSPEND);
+    let (mut transport, _state, _irq) = make_transport_with_features(offered, false);
+    transport.write(reg::DEVICE_FEATURES_SEL, 1, 4).unwrap();
+    assert_eq!(
+        transport.read(reg::DEVICE_FEATURES, 4) & (1u64 << (feature::SUSPEND - 32)),
+        0
+    );
+}
+
+#[test_case]
+fn virtio_mmio_rejects_stale_queue_epoch() {
+    let (mut transport, state, irq) = make_transport();
+    negotiate_version_1(&mut transport);
+    transport.write(reg::QUEUE_SEL, 0, 4).unwrap();
+    transport.write(reg::QUEUE_READY, 1, 4).unwrap();
+    transport
+        .write(
+            reg::STATUS,
+            (status::ACKNOWLEDGE | status::DRIVER | status::FEATURES_OK | status::DRIVER_OK) as u64,
+            4,
+        )
+        .unwrap();
+    let handle = state.lock().handle.clone().unwrap();
+    let epoch = state
+        .lock()
+        .queues
+        .first()
+        .map(|queue| queue.epoch)
+        .unwrap_or(0);
+    handle.signal_used(0, epoch.wrapping_add(1));
+    assert_eq!(transport.read(reg::INTERRUPT_STATUS, 4), 0);
+    assert_eq!(irq.asserts.load(Ordering::Acquire), 0);
+}
+
+#[test_case]
+fn virtio_mmio_completion_above_queue_63() {
+    let (device, state) = MockDevice::new_with_queues(features(), false, 65);
+    let irq = MockIrq::new();
+    let sink: Arc<dyn IrqSink> = irq.clone();
+    let mut transport = MmioTransport::new(Box::new(device), 1, 0x42, sink);
+    negotiate_version_1(&mut transport);
+    transport.write(reg::QUEUE_SEL, 64, 4).unwrap();
+    transport.write(reg::QUEUE_READY, 1, 4).unwrap();
+    transport
+        .write(
+            reg::STATUS,
+            (status::ACKNOWLEDGE | status::DRIVER | status::FEATURES_OK | status::DRIVER_OK) as u64,
+            4,
+        )
+        .unwrap();
+    let handle = state.lock().handle.clone().unwrap();
+    let epoch = state
+        .lock()
+        .queues
+        .get(64)
+        .map(|queue| queue.epoch)
+        .unwrap_or(0);
+    handle.signal_used(64, epoch);
+    assert_eq!(transport.read(reg::INTERRUPT_STATUS, 4), INT_VRING as u64);
+    assert_eq!(irq.asserts.load(Ordering::Acquire), 1);
 }

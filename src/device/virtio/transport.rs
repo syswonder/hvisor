@@ -42,7 +42,8 @@ pub trait IrqSink: Send + Sync {
 pub trait VirtioTransportHandle: Send + Sync {
     fn device_id(&self) -> u32;
     fn zone_id(&self) -> u32;
-    fn signal_used(&self, queue: u16);
+    fn device_epoch(&self) -> u32;
+    fn signal_used(&self, queue: u16, queue_epoch: u32);
     fn notify_config_changed(&self);
     fn signal_needs_reset(&self);
 }

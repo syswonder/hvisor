@@ -16,11 +16,12 @@
 
 //! VirtIO transport and backend interfaces.
 //!
-//! The guest-visible ABI lives in `hvisor-abi::virtio`. This module contains
-//! only hvisor's implementation of the transport state machines and the
-//! transport/backend boundary. Virtqueue data-plane processing and device
-//! models belong to the backend.
+//! The guest-visible ABI and the hvisor-specific backend protocol live in
+//! `hvisor-abi::virtio`. This module contains hvisor's transport state machines
+//! and the local transport/backend boundary. Virtqueue data-plane processing
+//! and device models belong to the backend.
 
+pub mod backend;
 pub mod spec;
 pub mod transport;
 
