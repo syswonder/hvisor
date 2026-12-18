@@ -12,6 +12,12 @@
         },
         {
             "type": "virtio",
+            "physical_start": "0x10005000",
+            "virtual_start": "0x10005000",
+            "size": "0x1000"
+        },
+        {
+            "type": "virtio",
             "physical_start": "0x10006000",
             "virtual_start": "0x10006000",
             "size": "0x1000"
@@ -23,7 +29,7 @@
             "size": "0x1000"
         }
     ],
-    "interrupts": [6, 7],
+    "interrupts": [5, 6, 7],
     "ivc_configs": [],
     "kernel_filepath": "./Image",
     "dtb_filepath": "./zone1-linux.dtb",
