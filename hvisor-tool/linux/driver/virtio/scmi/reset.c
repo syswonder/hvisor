@@ -63,6 +63,14 @@ static struct reset_control *reset_get_cached(u32 reset_id) {
     reset_cache[reset_id] = __fwnode_reset_control_get(
         of_fwnode_handle(np), NULL, reset_id, RESET_CONTROL_EXCLUSIVE);
 /*
+ * Newer reset cores replace the shared/optional/acquired booleans with a
+ * single enum reset_control_flags argument.  Detect the flags API via its
+ * public macro so this stays independent of exact stable/backport versions.
+ */
+#elif defined(RESET_CONTROL_FLAGS_BIT_SHARED)
+    reset_cache[reset_id] =
+        __of_reset_control_get(np, NULL, reset_id, RESET_CONTROL_EXCLUSIVE);
+/*
  * c84b0326d5e4 ("reset: add acquired/released state for exclusive reset
  * controls") added the 'acquired' parameter in v5.2.  Before that the
  * function had 5 arguments (no acquired).
