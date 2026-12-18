@@ -74,6 +74,8 @@ struct MockState {
     reset_queue_count: u32,
     device_epoch: u32,
     fail_reset: bool,
+    fail_queue_ready: bool,
+    fail_activate: bool,
     notify_count: u32,
     handle: Option<Arc<dyn VirtioTransportHandle>>,
 }
@@ -113,6 +115,8 @@ impl MockDevice {
             reset_queue_count: 0,
             device_epoch: 0,
             fail_reset: false,
+            fail_queue_ready: false,
+            fail_activate: false,
             notify_count: 0,
             handle: None,
         }));
@@ -184,7 +188,11 @@ impl VirtioDevice for MockDevice {
         state.activated = true;
         state.queues = queues;
         state.handle = Some(handle.clone());
+        let fail = state.fail_activate;
         drop(state);
+        if fail {
+            return Err(hv_err!(EIO));
+        }
         if self.signal_on_activate {
             handle.signal_used(0, epoch);
         }
@@ -198,6 +206,9 @@ impl VirtioDevice for MockDevice {
 
     fn queue_ready(&mut self, config: QueueConfig) -> HvResult {
         let mut state = self.shared.lock();
+        if state.fail_queue_ready {
+            return Err(hv_err!(EIO));
+        }
         if let Some(queue) = state.queues.get_mut(config.index as usize) {
             *queue = config;
         }
@@ -766,4 +777,40 @@ fn virtio_mmio_reset_failure_marks_failed() {
     assert!(transport.reset().is_err());
     assert_eq!(transport.status().bits(), status::FAILED);
     assert_eq!(state.lock().reset_count, 1);
+}
+
+#[test_case]
+fn virtio_mmio_queue_ready_failure_rolls_back() {
+    let (mut transport, state, _irq) = make_transport();
+    negotiate_version_1(&mut transport);
+    state.lock().fail_queue_ready = true;
+    assert!(transport.write(reg::QUEUE_READY, 1, 4).is_err());
+    assert_eq!(transport.read(reg::QUEUE_READY, 4), 0);
+}
+
+#[test_case]
+fn virtio_mmio_activate_failure_invalidates_handle() {
+    let (mut transport, state, irq) = make_transport();
+    negotiate_version_1(&mut transport);
+    transport.write(reg::QUEUE_SEL, 0, 4).unwrap();
+    transport.write(reg::QUEUE_READY, 1, 4).unwrap();
+    state.lock().fail_activate = true;
+    assert!(transport
+        .write(
+            reg::STATUS,
+            (status::ACKNOWLEDGE | status::DRIVER | status::FEATURES_OK | status::DRIVER_OK) as u64,
+            4,
+        )
+        .is_err());
+    assert!(transport.status().contains(status::FAILED));
+    let handle = state.lock().handle.clone().unwrap();
+    let epoch = state
+        .lock()
+        .queues
+        .first()
+        .map(|queue| queue.epoch)
+        .unwrap_or(0);
+    handle.signal_used(0, epoch);
+    assert_eq!(transport.read(reg::INTERRUPT_STATUS, 4), 0);
+    assert_eq!(irq.asserts.load(Ordering::Acquire), 0);
 }
