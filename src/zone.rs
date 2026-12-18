@@ -34,7 +34,7 @@ use crate::error::HvResult;
 use crate::memory::addr::GuestPhysAddr;
 use crate::memory::{MMIOConfig, MMIOHandler, MMIORegion, MemoryRegion, MemorySet};
 use core::panic;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 #[cfg(all(pci_init_delay, dwc_pcie))]
 use crate::config::{HvPciConfig, HvPciDevConfig, CONFIG_MAX_PCI_DEV, CONFIG_PCI_BUS_MAXNUM};
@@ -111,6 +111,8 @@ impl VirtualAtuConfigs {
 pub struct Zone {
     name: [u8; CONFIG_NAME_MAXLEN],
     id: usize,
+    #[allow(dead_code)]
+    generation: u32,
     is_err: AtomicBool,
     inner: RwLock<ZoneInner>,
 }
@@ -137,6 +139,7 @@ impl Zone {
         Self {
             name: name.try_into().unwrap(),
             id: zoneid,
+            generation: ZONE_GENERATION.fetch_add(1, Ordering::AcqRel),
             is_err: AtomicBool::new(false),
             inner: RwLock::new(ZoneInner::new()),
         }
@@ -152,6 +155,11 @@ impl Zone {
 
     pub fn id(&self) -> usize {
         self.id
+    }
+
+    #[allow(dead_code)]
+    pub fn generation(&self) -> u32 {
+        self.generation
     }
 
     pub fn name(&self) -> [u8; CONFIG_NAME_MAXLEN] {
@@ -857,6 +865,7 @@ impl IrqLifecycleGuard {
 }
 
 static ZONE_LIST: RwLock<Vec<Arc<Zone>>> = RwLock::new(vec![]);
+static ZONE_GENERATION: AtomicU32 = AtomicU32::new(1);
 // Only reachable through `IrqPostGuard` and `IrqLifecycleGuard`.
 #[cfg(any(target_arch = "riscv64", target_arch = "x86_64"))]
 static ZONE_IRQ_LIFECYCLE: RwLock<()> = RwLock::new(());

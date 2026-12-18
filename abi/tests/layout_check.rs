@@ -84,7 +84,7 @@ fn backend_protocol_layout() {
     assert_eq!(size_of::<VirtioBackendTarget>(), 16);
     assert_eq!(size_of::<backend::VirtioBackendConfigAccess>(), 20);
     assert_eq!(size_of::<backend::VirtioBackendConfigChanged>(), 4);
-    assert_eq!(size_of::<backend::VirtioBackendDeviceDescriptor>(), 92);
+    assert_eq!(size_of::<backend::VirtioBackendDeviceDescriptor>(), 96);
     assert_eq!(size_of::<backend::VirtioBackendQueueConfig>(), 32);
     assert_eq!(size_of::<backend::VirtioBackendPayload>(), 96);
     assert_eq!(size_of::<backend::VirtioBackendMsg>(), 136);

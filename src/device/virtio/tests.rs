@@ -31,9 +31,9 @@ use hvisor_abi::virtio::spec::{feature, status};
 use crate::error::HvResult;
 
 use super::backend::{
-    msg_ack, msg_activate, msg_completion, msg_config_changed, msg_config_read, msg_config_write,
-    msg_config_write_ack, msg_features_accepted, msg_get_descriptor, msg_queue_config,
-    msg_queue_notify, msg_queue_reset,
+    msg_ack, msg_activate, msg_completion, msg_completion_ack, msg_config_changed, msg_config_read,
+    msg_config_write, msg_config_write_ack, msg_features_accepted, msg_get_descriptor,
+    msg_queue_config, msg_queue_notify, msg_queue_reset,
 };
 use super::mmio::MmioTransport;
 use super::spec::{DeviceStatus, FeatureSet, NotifyData, QueueConfig};
@@ -72,6 +72,7 @@ struct MockState {
     finalized: bool,
     reset_count: u32,
     reset_queue_count: u32,
+    device_epoch: u32,
     notify_count: u32,
     handle: Option<Arc<dyn VirtioTransportHandle>>,
 }
@@ -109,6 +110,7 @@ impl MockDevice {
             finalized: false,
             reset_count: 0,
             reset_queue_count: 0,
+            device_epoch: 0,
             notify_count: 0,
             handle: None,
         }));
@@ -161,6 +163,10 @@ impl VirtioDevice for MockDevice {
         self.shared.lock().status = status;
     }
 
+    fn set_device_epoch(&mut self, epoch: u32) {
+        self.shared.lock().device_epoch = epoch;
+    }
+
     fn finalize_features(&mut self, _features: &FeatureSet) -> HvResult {
         self.shared.lock().finalized = true;
         Ok(())
@@ -201,13 +207,14 @@ impl VirtioDevice for MockDevice {
         Ok(())
     }
 
-    fn reset(&mut self) {
+    fn reset(&mut self) -> HvResult {
         let mut state = self.shared.lock();
         state.reset_count += 1;
         state.activated = false;
         state.finalized = false;
         state.status = DeviceStatus::EMPTY;
         state.handle = None;
+        Ok(())
     }
 }
 
@@ -229,7 +236,7 @@ fn make_transport_with_features(
     let (device, state) = MockDevice::new_with_activate_signal(features, signal_on_activate);
     let irq = MockIrq::new();
     let sink: Arc<dyn IrqSink> = irq.clone();
-    let transport = MmioTransport::new(Box::new(device), 1, 0x42, sink);
+    let transport = MmioTransport::new(Box::new(device), 1, 0, 0x42, sink);
     (transport, state, irq)
 }
 
@@ -341,8 +348,19 @@ fn virtio_mmio_queue_config_and_notify() {
 }
 
 #[test_case]
+fn virtio_mmio_ignores_queue_config_before_features() {
+    let (mut transport, _state, _irq) = make_transport();
+    transport.write(reg::QUEUE_SEL, 0, 4).unwrap();
+    transport.write(reg::QUEUE_NUM, 8, 4).unwrap();
+    transport.write(reg::QUEUE_READY, 1, 4).unwrap();
+    assert_eq!(transport.read(reg::QUEUE_NUM, 4), 0);
+    assert_eq!(transport.read(reg::QUEUE_READY, 4), 0);
+}
+
+#[test_case]
 fn virtio_mmio_validates_queue_config() {
     let (mut transport, _state, _irq) = make_transport();
+    negotiate_version_1(&mut transport);
     transport.write(reg::QUEUE_SEL, 0, 4).unwrap();
     transport.write(reg::QUEUE_NUM, 0, 4).unwrap();
     assert_eq!(transport.read(reg::QUEUE_NUM, 4), 0);
@@ -391,6 +409,25 @@ fn virtio_mmio_ignores_notify_for_unready_queue() {
     transport.write(reg::QUEUE_READY, 1, 4).unwrap();
     transport.write(reg::QUEUE_NOTIFY, 0, 4).unwrap();
     assert_eq!(state.lock().notify_count, 1);
+}
+
+#[test_case]
+fn virtio_mmio_device_epoch_lifecycle() {
+    let (mut transport, state, _irq) = make_transport();
+    assert_eq!(state.lock().device_epoch, 1);
+    negotiate_version_1(&mut transport);
+    transport.write(reg::QUEUE_SEL, 0, 4).unwrap();
+    transport.write(reg::QUEUE_READY, 1, 4).unwrap();
+    transport
+        .write(
+            reg::STATUS,
+            (status::ACKNOWLEDGE | status::DRIVER | status::FEATURES_OK | status::DRIVER_OK) as u64,
+            4,
+        )
+        .unwrap();
+    assert_eq!(state.lock().handle.as_ref().unwrap().device_epoch(), 1);
+    transport.write(reg::STATUS, 0, 4).unwrap();
+    assert_eq!(state.lock().device_epoch, 2);
 }
 
 #[test_case]
@@ -521,6 +558,9 @@ fn backend_protocol_queue_messages() {
     assert_eq!(completion.header.op, abi_backend::op::COMPLETION);
     assert_eq!(completion.header.sequence, 42);
     assert_eq!(completion.header.queue_epoch, 5);
+    let completion_ack = msg_completion_ack(target, 1, 5, 42, abi_backend::status::OK);
+    assert_eq!(completion_ack.header.op, abi_backend::op::COMPLETION_ACK);
+    assert_eq!(completion_ack.header.sequence, 42);
 
     let reset = msg_queue_reset(target, 43, 1, 6);
     assert_eq!(reset.header.op, abi_backend::op::QUEUE_RESET);
@@ -559,12 +599,9 @@ fn backend_protocol_features_and_config() {
     assert_eq!(payload.len, 2);
     assert_eq!(payload.config_revision, 8);
     assert_eq!(&payload.data[..2], &[0xaa, 0xbb]);
-    assert_eq!(
-        msg_config_write_ack(target, 4, abi_backend::status::OK)
-            .header
-            .op,
-        abi_backend::op::CONFIG_WRITE_ACK
-    );
+    let ack = msg_config_write_ack(target, 4, abi_backend::status::OK, 9);
+    assert_eq!(ack.header.op, abi_backend::op::CONFIG_WRITE_ACK);
+    assert_eq!(unsafe { ack.payload.config_changed }.config_revision, 9);
 
     let changed = msg_config_changed(target, 11);
     assert_eq!(changed.header.op, abi_backend::op::CONFIG_CHANGED);
@@ -684,7 +721,7 @@ fn virtio_mmio_completion_above_queue_63() {
     let (device, state) = MockDevice::new_with_queues(features(), false, 65);
     let irq = MockIrq::new();
     let sink: Arc<dyn IrqSink> = irq.clone();
-    let mut transport = MmioTransport::new(Box::new(device), 1, 0x42, sink);
+    let mut transport = MmioTransport::new(Box::new(device), 1, 0, 0x42, sink);
     negotiate_version_1(&mut transport);
     transport.write(reg::QUEUE_SEL, 64, 4).unwrap();
     transport.write(reg::QUEUE_READY, 1, 4).unwrap();

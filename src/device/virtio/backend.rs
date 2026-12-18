@@ -122,6 +122,23 @@ pub fn msg_descriptor(
     message(op::DESCRIPTOR, target, 0, 0, sequence, status::OK, payload)
 }
 
+/// Build a descriptor error response.
+pub fn msg_descriptor_error(
+    target: VirtioBackendTarget,
+    sequence: u32,
+    response_status: u16,
+) -> VirtioBackendMsg {
+    message(
+        op::DESCRIPTOR,
+        target,
+        0,
+        0,
+        sequence,
+        response_status,
+        empty_payload(),
+    )
+}
+
 /// Build a features-accepted message. This must be sent before ACTIVATE so the
 /// backend knows the driver's final feature set.
 pub fn msg_features_accepted(
@@ -235,7 +252,13 @@ pub fn msg_config_write(
         0,
         sequence,
         status::OK,
-        config_payload(offset, data.len() as u16, 1, config_revision, data),
+        config_payload(
+            offset,
+            data.len().min(VIRTIO_BACKEND_CONFIG_ACCESS_MAX) as u16,
+            1,
+            config_revision,
+            data,
+        ),
     )
 }
 
@@ -244,7 +267,10 @@ pub fn msg_config_write_ack(
     target: VirtioBackendTarget,
     sequence: u32,
     response_status: u16,
+    config_revision: u32,
 ) -> VirtioBackendMsg {
+    let mut payload = empty_payload();
+    payload.config_changed = VirtioBackendConfigChanged { config_revision };
     message(
         op::CONFIG_WRITE_ACK,
         target,
@@ -252,7 +278,7 @@ pub fn msg_config_write_ack(
         0,
         sequence,
         response_status,
-        empty_payload(),
+        payload,
     )
 }
 
@@ -272,7 +298,13 @@ pub fn msg_config_read_response(
         0,
         sequence,
         response_status,
-        config_payload(offset, data.len() as u16, 0, config_revision, data),
+        config_payload(
+            offset,
+            data.len().min(VIRTIO_BACKEND_CONFIG_ACCESS_MAX) as u16,
+            0,
+            config_revision,
+            data,
+        ),
     )
 }
 
@@ -363,6 +395,27 @@ pub fn msg_ack(
         target,
         0,
         0,
+        sequence,
+        response_status,
+        empty_payload(),
+    )
+}
+
+/// Build a completion acknowledgement from hvisor to the backend. Hvisor must
+/// send this for every received COMPLETION, including stale ones, echoing the
+/// event sequence and reporting whether it was accepted.
+pub fn msg_completion_ack(
+    target: VirtioBackendTarget,
+    queue: u16,
+    queue_epoch: u32,
+    sequence: u32,
+    response_status: u16,
+) -> VirtioBackendMsg {
+    message(
+        op::COMPLETION_ACK,
+        target,
+        queue,
+        queue_epoch,
         sequence,
         response_status,
         empty_payload(),

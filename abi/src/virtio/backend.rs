@@ -45,10 +45,12 @@
 //! (little-endian) representation. The message has no implicit padding and
 //! constructors must zero-initialize the payload before selecting a variant.
 //! `COMPLETION` carries a nonzero sequence and may be retried until hvisor
-//! acknowledges it; hvisor's interrupt status makes repeated delivery
-//! idempotent. The backend applies the VirtIO notification-suppression rules
-//! itself; hvisor does not inspect the rings and only maps `COMPLETION` to
-//! guest interrupt state.
+//! acknowledges it with a request-direction `COMPLETION_ACK` carrying the same
+//! sequence and a status; hvisor must acknowledge every received completion,
+//! including one dropped as stale, so the backend can stop retrying. Hvisor's
+//! interrupt status makes repeated delivery idempotent. The backend applies
+//! the VirtIO notification-suppression rules itself; hvisor does not inspect
+//! the rings and only maps `COMPLETION` to guest interrupt state.
 //!
 //! Config-access responses carry the backend's `config_revision`; hvisor must
 //! not expose a new config value to the guest until it has observed the
@@ -110,6 +112,7 @@ pub mod op {
     pub const DEVICE_RESET: u16 = 0x0009;
     pub const DRAIN: u16 = 0x000a;
     pub const CLOSE: u16 = 0x000b;
+    pub const COMPLETION_ACK: u16 = 0x000c;
 
     pub const DESCRIPTOR: u16 = 0x1001;
     pub const CONFIG_READ_RESPONSE: u16 = 0x1002;
@@ -154,7 +157,8 @@ pub struct VirtioBackendHeader {
 }
 
 /// Device descriptor returned by the backend. `device_id` is carried in the
-/// header target and the vendor id is in the descriptor.
+/// header target, the vendor id is in the descriptor, and `config_revision` is
+/// the initial configuration revision used by config reads and writes.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct VirtioBackendDeviceDescriptor {
@@ -163,6 +167,7 @@ pub struct VirtioBackendDeviceDescriptor {
     pub num_queues: u16,
     pub reserved: u16,
     pub config_len: u32,
+    pub config_revision: u32,
     pub queue_max_sizes: [u16; VIRTIO_BACKEND_MAX_QUEUES],
 }
 
@@ -194,8 +199,11 @@ pub struct VirtioBackendFeatures {
     pub features: [u32; VIRTIO_BACKEND_FEATURE_BANKS],
 }
 
-/// Device-config access request/response payload. `config_revision` identifies
-/// the backend configuration state the access belongs to.
+/// Device-config access request/response payload. Requests carry the last
+/// revision observed by hvisor; responses carry the revision of the returned
+/// bytes. `CONFIG_WRITE_ACK` carries the new revision. Hvisor must update the
+/// guest-visible ConfigGeneration before exposing bytes from a newer revision;
+/// the backend must not change configuration without a corresponding revision.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct VirtioBackendConfigAccess {

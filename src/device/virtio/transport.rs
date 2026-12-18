@@ -42,8 +42,9 @@ pub trait IrqSink: Send + Sync {
 pub trait VirtioTransportHandle: Send + Sync {
     fn device_id(&self) -> u32;
     fn zone_id(&self) -> u32;
+    fn zone_generation(&self) -> u32;
     fn device_epoch(&self) -> u32;
-    fn signal_used(&self, queue: u16, queue_epoch: u32);
+    fn signal_used(&self, queue: u16, queue_epoch: u32) -> bool;
     fn notify_config_changed(&self);
     fn signal_needs_reset(&self);
 }
@@ -96,10 +97,16 @@ pub trait VirtioDevice: Send {
         Ok(())
     }
 
-    fn reset(&mut self) {}
+    fn reset(&mut self) -> HvResult {
+        Ok(())
+    }
 
-    fn close(&mut self) {
-        self.reset();
+    /// Called when the transport starts a new device lifecycle. Setup messages
+    /// before ACTIVATE must use this epoch.
+    fn set_device_epoch(&mut self, _epoch: u32) {}
+
+    fn close(&mut self) -> HvResult {
+        self.reset()
     }
 
     fn shm_region(&self, _id: u8) -> Option<ShmRegion> {
