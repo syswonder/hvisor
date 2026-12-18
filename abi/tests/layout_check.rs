@@ -19,6 +19,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::Command;
 
+use hvisor_abi::virtio::{spec, VirtqAvail, VirtqDesc, VirtqUsed, VirtqUsedElem};
 use hvisor_abi::*;
 
 #[test]
@@ -56,6 +57,18 @@ fn fixed_invariants() {
     assert_eq!(size_of::<IvcInfo>(), 56);
     assert_eq!(size_of::<HvIvcControlTable>(), 24);
     assert!(size_of::<HvVirtioBridge>() <= 4096);
+}
+
+#[test]
+fn virtio_abi_layouts() {
+    assert_eq!(size_of::<VirtqDesc>(), 16);
+    assert_eq!(size_of::<VirtqUsedElem>(), 8);
+    assert_eq!(size_of::<VirtqAvail>(), 4);
+    assert_eq!(size_of::<VirtqUsed>(), 4);
+    assert_eq!(spec::device_id::BLOCK, 2);
+    assert_eq!(spec::feature::VERSION_1, 32);
+    assert_eq!(spec::status::DRIVER_OK, 4);
+    assert_eq!(spec::VIRTIO_VENDOR_ID, 0x4856_4953);
 }
 
 #[test]

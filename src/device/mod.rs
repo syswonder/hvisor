@@ -17,6 +17,8 @@ pub mod common;
 pub mod iommu;
 pub mod irqchip;
 pub mod uart;
+#[allow(dead_code)]
+pub mod virtio;
 pub mod virtio_trampoline;
 
 #[cfg(eic7700_sysreg)]

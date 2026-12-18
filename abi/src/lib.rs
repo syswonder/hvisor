@@ -20,16 +20,20 @@
 //! shared across the bare-metal hypervisor, userspace tools, and generated C
 //! headers (`abi/include/hvisor_abi.h`).
 //!
-//! Layout is split into two boundaries:
+//! Layout is split into three boundaries:
 //! - `hypervisor`: cross-privilege hypervisor ABI (hypercalls, zone configs,
 //!   virtio-mmio bridge, IVC).
 //! - `uapi`: Linux kernel driver (`hvisor.ko` / `ivc.ko`) to userspace ioctl
 //!   argument structures.
+//! - `virtio`: guest-visible VirtIO transport interface definitions (register
+//!   layouts, feature/status bits, virtqueue memory layout).
 
 #![no_std]
 
 pub mod hypervisor;
 pub mod uapi;
+/// cbindgen:ignore
+pub mod virtio;
 
 pub use hypervisor::*;
 pub use uapi::*;
