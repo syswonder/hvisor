@@ -624,8 +624,13 @@ impl MmioTransport {
                     .wrapping_add(1);
             }
             self.device.set_device_epoch(epoch);
-            self.device.reset()?;
             self.activated = false;
+            if let Err(err) = self.device.reset() {
+                let _interrupt = self.shared.interrupt.lock();
+                *self.shared.status.lock() = next.bits();
+                self.device.set_status(next);
+                return Err(err);
+            }
         }
 
         if next.contains(status::DRIVER_OK) && !self.activated {
@@ -674,8 +679,15 @@ impl MmioTransport {
                     .wrapping_add(1);
             }
             self.device.set_device_epoch(epoch);
-            self.device.reset()?;
             self.activated = false;
+            if let Err(err) = self.device.reset() {
+                let mut failed = next;
+                failed.insert(status::FAILED);
+                let _interrupt = self.shared.interrupt.lock();
+                *self.shared.status.lock() = failed.bits();
+                self.device.set_status(failed);
+                return Err(err);
+            }
         }
 
         let mut bits = next.bits();
@@ -701,7 +713,6 @@ impl MmioTransport {
                 .device_epoch
                 .fetch_add(1, Ordering::AcqRel)
                 .wrapping_add(1);
-            *self.shared.status.lock() = 0;
             for word in self.shared.ready_queues.lock().iter_mut() {
                 *word = 0;
             }
@@ -717,8 +728,6 @@ impl MmioTransport {
                     .deassert_irq(self.shared.zone_id, self.shared.irq_id);
             }
         }
-        self.device.set_device_epoch(device_epoch);
-        self.device.reset()?;
         self.activated = false;
         self.device_features_sel = 0;
         self.driver_features_sel = 0;
@@ -733,7 +742,10 @@ impl MmioTransport {
             queue.ready = false;
             queue.epoch = 0;
         }
-        Ok(())
+        self.device.set_device_epoch(device_epoch);
+        let result = self.device.reset();
+        *self.shared.status.lock() = if result.is_ok() { 0 } else { status::FAILED };
+        result
     }
 
     pub fn close(&mut self) -> HvResult {
@@ -741,7 +753,6 @@ impl MmioTransport {
             let mut interrupt = self.shared.interrupt.lock();
             self.shared.generation.fetch_add(1, Ordering::AcqRel);
             self.shared.device_epoch.fetch_add(1, Ordering::AcqRel);
-            *self.shared.status.lock() = 0;
             for word in self.shared.ready_queues.lock().iter_mut() {
                 *word = 0;
             }
@@ -757,8 +768,9 @@ impl MmioTransport {
                     .deassert_irq(self.shared.zone_id, self.shared.irq_id);
             }
         }
-        self.device.close()?;
         self.activated = false;
-        Ok(())
+        let result = self.device.close();
+        *self.shared.status.lock() = if result.is_ok() { 0 } else { status::FAILED };
+        result
     }
 }

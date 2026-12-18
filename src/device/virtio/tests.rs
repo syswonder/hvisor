@@ -73,6 +73,7 @@ struct MockState {
     reset_count: u32,
     reset_queue_count: u32,
     device_epoch: u32,
+    fail_reset: bool,
     notify_count: u32,
     handle: Option<Arc<dyn VirtioTransportHandle>>,
 }
@@ -111,6 +112,7 @@ impl MockDevice {
             reset_count: 0,
             reset_queue_count: 0,
             device_epoch: 0,
+            fail_reset: false,
             notify_count: 0,
             handle: None,
         }));
@@ -214,6 +216,9 @@ impl VirtioDevice for MockDevice {
         state.finalized = false;
         state.status = DeviceStatus::EMPTY;
         state.handle = None;
+        if state.fail_reset {
+            return Err(hv_err!(EIO));
+        }
         Ok(())
     }
 }
@@ -742,4 +747,23 @@ fn virtio_mmio_completion_above_queue_63() {
     handle.signal_used(64, epoch);
     assert_eq!(transport.read(reg::INTERRUPT_STATUS, 4), INT_VRING as u64);
     assert_eq!(irq.asserts.load(Ordering::Acquire), 1);
+}
+
+#[test_case]
+fn virtio_mmio_reset_failure_marks_failed() {
+    let (mut transport, state, _irq) = make_transport();
+    negotiate_version_1(&mut transport);
+    transport.write(reg::QUEUE_SEL, 0, 4).unwrap();
+    transport.write(reg::QUEUE_READY, 1, 4).unwrap();
+    transport
+        .write(
+            reg::STATUS,
+            (status::ACKNOWLEDGE | status::DRIVER | status::FEATURES_OK | status::DRIVER_OK) as u64,
+            4,
+        )
+        .unwrap();
+    state.lock().fail_reset = true;
+    assert!(transport.reset().is_err());
+    assert_eq!(transport.status().bits(), status::FAILED);
+    assert_eq!(state.lock().reset_count, 1);
 }
