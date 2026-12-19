@@ -620,8 +620,6 @@ fn calc_hostmem(width: u32, height: u32) -> u64 {
 }
 
 struct Scanout {
-    width: u32,
-    height: u32,
     resource_id: u32,
 }
 
@@ -650,11 +648,7 @@ impl VirtioGpu {
         let drm = DrmDevice::new()?;
         Ok(Self {
             drm,
-            scanout: Scanout {
-                width: 0,
-                height: 0,
-                resource_id: 0,
-            },
+            scanout: Scanout { resource_id: 0 },
             requested_width: width,
             requested_height: height,
             config: GpuConfig {
@@ -766,11 +760,7 @@ impl VirtioGpu {
         if let Some(resource) = self.resources.get_mut(&resource_id) {
             resource.scanout_bitmask |= 1;
         }
-        self.scanout = Scanout {
-            width: rect.width,
-            height: rect.height,
-            resource_id,
-        };
+        self.scanout = Scanout { resource_id };
         log_info(&format!(
             "virtio-gpu: set_scanout resource={} rect={}x{} at {},{}",
             resource_id, rect.width, rect.height, rect.x, rect.y
@@ -784,11 +774,7 @@ impl VirtioGpu {
                 old.scanout_bitmask &= !1;
             }
         }
-        self.scanout = Scanout {
-            width: 0,
-            height: 0,
-            resource_id: 0,
-        };
+        self.scanout = Scanout { resource_id: 0 };
         self.drm.destroy_framebuffer();
     }
 
