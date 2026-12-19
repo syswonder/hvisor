@@ -37,7 +37,9 @@ mod linux_daemon {
         MmioIrqSink, MmioTransport, VirtioDevice, ZoneInstance, ZoneMemRegion, ZoneMemoryTable,
     };
 
-    use crate::devices::{blk::VirtioBlk, console::VirtioConsole, net::VirtioNet, rng::VirtioRng};
+    use crate::devices::{
+        blk::VirtioBlk, console::VirtioConsole, net::VirtioNet, rng::VirtioRng, scmi::VirtioScmi,
+    };
     use crate::json;
     use crate::sys::linux::{
         init_syslog, log_error, log_info, munmap, poll, read, HvisorDev, PollFd, POLLIN,
@@ -198,6 +200,26 @@ mod linux_daemon {
                                 }
                             }
                             Box::new(VirtioNet::open(tap, mac)?)
+                        }
+                        "scmi" => {
+                            let parse_ids = |key: &str| -> Result<Vec<u32>, String> {
+                                match d.get(key) {
+                                    None => Ok(Vec::new()),
+                                    Some(value) => {
+                                        value.as_array()?.iter().map(|item| item.as_u32()).collect()
+                                    }
+                                }
+                            };
+                            let clock_ids = parse_ids("clock_ids")?;
+                            let reset_ids = parse_ids("reset_ids")?;
+                            let power_ids = parse_ids("power_ids")?;
+                            Box::new(VirtioScmi::new(
+                                Arc::clone(&self.dev),
+                                zone_id,
+                                clock_ids,
+                                reset_ids,
+                                power_ids,
+                            ))
                         }
                         other => {
                             log_info(&format!("skipping unsupported device type `{other}`"));

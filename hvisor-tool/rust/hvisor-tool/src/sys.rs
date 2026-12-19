@@ -19,7 +19,10 @@
 use core::mem::size_of;
 #[cfg(target_os = "linux")]
 use hvisor_abi::HvVirtioBridge;
-use hvisor_abi::{HvIrqLineArgs, HvLoadImageArgs, HvZoneBootMode, HvZoneListArgs};
+use hvisor_abi::{
+    HvIrqLineArgs, HvLoadImageArgs, HvScmiClockArgs, HvScmiPowerArgs, HvScmiResetArgs,
+    HvZoneBootMode, HvZoneListArgs,
+};
 
 #[allow(dead_code)]
 pub const HVISOR_DEVICE: &str = "/dev/hvisor";
@@ -48,6 +51,12 @@ pub const HVISOR_LOAD_IMAGE: u64 = ioc(IOC_WRITE, 1, 8, size_of::<HvLoadImageArg
 #[allow(dead_code)]
 pub const HVISOR_SET_BOOT_MODE: u64 = ioc(IOC_WRITE, 1, 9, size_of::<*const HvZoneBootMode>());
 pub const HVISOR_DEASSERT_IRQ: u64 = ioc(IOC_WRITE, 1, 11, size_of::<HvIrqLineArgs>());
+pub const HVISOR_SCMI_CLOCK_IOCTL: u64 =
+    ioc(IOC_READ | IOC_WRITE, 1, 32, size_of::<HvScmiClockArgs>());
+pub const HVISOR_SCMI_RESET_IOCTL: u64 =
+    ioc(IOC_READ | IOC_WRITE, 1, 33, size_of::<HvScmiResetArgs>());
+pub const HVISOR_SCMI_POWER_IOCTL: u64 =
+    ioc(IOC_READ | IOC_WRITE, 1, 34, size_of::<HvScmiPowerArgs>());
 
 #[allow(dead_code)]
 pub const BLKGETSIZE64: u64 = ioc(IOC_READ, 0x12, 114, size_of::<usize>());
@@ -251,6 +260,54 @@ pub mod linux {
                 return Err(io::Error::last_os_error());
             }
             Ok(ret as usize)
+        }
+
+        pub fn scmi_clock(&self, subcmd: u32, args: &mut HvScmiClockArgs) -> io::Result<()> {
+            args.subcmd = subcmd;
+            args.data_len = (size_of::<HvScmiClockArgs>() - 8) as u32;
+            let ret = unsafe {
+                ioctl(
+                    self.raw_fd(),
+                    HVISOR_SCMI_CLOCK_IOCTL as c_ulong,
+                    args as *mut HvScmiClockArgs,
+                )
+            };
+            if ret < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        }
+
+        pub fn scmi_reset(&self, subcmd: u32, args: &mut HvScmiResetArgs) -> io::Result<()> {
+            args.subcmd = subcmd;
+            args.data_len = (size_of::<HvScmiResetArgs>() - 8) as u32;
+            let ret = unsafe {
+                ioctl(
+                    self.raw_fd(),
+                    HVISOR_SCMI_RESET_IOCTL as c_ulong,
+                    args as *mut HvScmiResetArgs,
+                )
+            };
+            if ret < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        }
+
+        pub fn scmi_power(&self, subcmd: u32, args: &mut HvScmiPowerArgs) -> io::Result<()> {
+            args.subcmd = subcmd;
+            args.data_len = (size_of::<HvScmiPowerArgs>() - 8) as u32;
+            let ret = unsafe {
+                ioctl(
+                    self.raw_fd(),
+                    HVISOR_SCMI_POWER_IOCTL as c_ulong,
+                    args as *mut HvScmiPowerArgs,
+                )
+            };
+            if ret < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
         }
 
         pub fn init_virtio(&self) -> io::Result<(OwnedFd, *mut HvVirtioBridge)> {

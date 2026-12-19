@@ -24,3 +24,5 @@ pub mod console;
 pub mod net;
 #[cfg(target_os = "linux")]
 pub mod rng;
+#[cfg(target_os = "linux")]
+pub mod scmi;
