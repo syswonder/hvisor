@@ -199,6 +199,11 @@ pub mod linux {
             self.fd.as_raw_fd()
         }
 
+        #[cfg(test)]
+        pub fn from_fd(fd: OwnedFd) -> Self {
+            Self { fd }
+        }
+
         pub fn config_check(&self) -> io::Result<u64> {
             let mut ver: u64 = 0;
             let ret = unsafe {

@@ -750,3 +750,84 @@ impl VirtioDevice for VirtioScmi {
         self.handle = None;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_device() -> VirtioScmi {
+        let fd: std::os::fd::OwnedFd = std::fs::File::open("/dev/null").unwrap().into();
+        VirtioScmi::new(Arc::new(HvisorDev::from_fd(fd)), 1, vec![], vec![], vec![])
+    }
+
+    fn request(protocol: u8, msg_id: u8, token: u16, payload: &[u8]) -> Vec<u8> {
+        let raw = (msg_id as u32 & 0xff)
+            | ((protocol as u32 & 0xff) << 10)
+            | ((token as u32 & 0x3ff) << 18);
+        let mut out = raw.to_le_bytes().to_vec();
+        out.extend_from_slice(payload);
+        out
+    }
+
+    #[test]
+    fn header_roundtrip_preserves_token_and_protocol() {
+        let bytes = request(SCMI_PROTO_ID_BASE, SCMI_COMMON_MSG_VERSION, 0x123, &[]);
+        let header = ScmiHeader::parse(&bytes).unwrap();
+        assert_eq!(header.msg_id, SCMI_COMMON_MSG_VERSION);
+        assert_eq!(header.msg_type, 0);
+        assert_eq!(header.protocol_id, SCMI_PROTO_ID_BASE);
+        assert_eq!(header.token, 0x123);
+        assert_eq!(&header.response_prefix()[..], &bytes[..4]);
+    }
+
+    #[test]
+    fn base_version_and_protocol_attributes() {
+        let device = test_device();
+        let version = device.handle_request(
+            &request(SCMI_PROTO_ID_BASE, SCMI_COMMON_MSG_VERSION, 1, &[]),
+            64,
+        );
+        assert_eq!(u32::from_le_bytes(version[4..8].try_into().unwrap()), 0);
+        assert_eq!(
+            u32::from_le_bytes(version[8..12].try_into().unwrap()),
+            SCMI_BASE_VERSION
+        );
+
+        let attributes = device.handle_request(
+            &request(
+                SCMI_PROTO_ID_BASE,
+                SCMI_COMMON_MSG_PROTOCOL_ATTRIBUTES,
+                2,
+                &[],
+            ),
+            64,
+        );
+        assert_eq!(attributes[8], 1);
+        assert_eq!(attributes[9], 1);
+
+        let list = device.handle_request(
+            &request(
+                SCMI_PROTO_ID_BASE,
+                SCMI_BASE_MSG_DISCOVER_LIST_PROTOCOLS,
+                3,
+                &0u32.to_le_bytes(),
+            ),
+            64,
+        );
+        assert_eq!(u32::from_le_bytes(list[8..12].try_into().unwrap()), 1);
+        assert_eq!(list[12], SCMI_PROTO_ID_BASE);
+    }
+
+    #[test]
+    fn unsupported_protocol_returns_support_error() {
+        let device = test_device();
+        let response = device.handle_request(
+            &request(SCMI_PROTO_ID_CLOCK, SCMI_COMMON_MSG_VERSION, 4, &[]),
+            64,
+        );
+        assert_eq!(
+            i32::from_le_bytes(response[4..8].try_into().unwrap()),
+            SCMI_ERR_SUPPORT
+        );
+    }
+}
