@@ -17,14 +17,16 @@ use crate::arch::cpu::this_cpu_id;
 use crate::arch::zone::{GicConfig, Gicv2Config, HvArchZoneConfig};
 use crate::arch::GuestEdge;
 use crate::config::{BitmapWord, CONFIG_INTERRUPTS_BITMAP_BITS_PER_WORD};
+use crate::consts::MAX_CPU_NUM;
 use crate::cpu_data::{get_cpu_data, this_zone};
+use crate::device::irqchip::gic::restrict_bitmask_access;
 use crate::device::irqchip::gic::v2::gicd::{
     get_max_int_num, GICD, GICD_CPENDSGIR_REG_OFFSET, GICD_CTRL_REG_OFFSET,
     GICD_ICACTIVER_REG_OFFSET, GICD_ICENABLER_REG_OFFSET, GICD_ICFGR_REG_OFFSET,
     GICD_ICPENDR_REG_OFFSET, GICD_IDENTIFICATION_NUM, GICD_IDENTIFICATION_OFFSET,
     GICD_IGROUPR_REG_OFFSET, GICD_IIDR_REG_OFFSET, GICD_IPRIORITYR_REG_OFFSET,
     GICD_ISACTIVER_REG_OFFSET, GICD_ISENABLER_REG_OFFSET, GICD_ISPENDR_REG_OFFSET,
-    GICD_ITARGETSR_REG_OFFSET, GICD_LOCK, GICD_SGIR_REG_OFFSET, GICD_SGIR_ROUTING_SHIFT,
+    GICD_ITARGETSR_REG_OFFSET, GICD_SGIR_REG_OFFSET, GICD_SGIR_ROUTING_SHIFT,
     GICD_SGIR_TARGET_LIST_FILTER_SHIFT, GICD_SPENDSGIR_REG_OFFSET, GICD_TYPER_REG_OFFSET,
     GICV2_CONFIG_REGS_NUM, GICV2_INT_REGS_NUM, GICV2_PRIO_REGS_NUM, GICV2_SGI_REGS_NUM,
     GICV2_TARGET_REGS_NUM,
@@ -32,7 +34,7 @@ use crate::device::irqchip::gic::v2::gicd::{
 use crate::device::irqchip::gic::v2::lr::{
     clear_guest_sgi_pending, clear_guest_sgi_pending_sources, read_pending_sgi_lr_summary,
 };
-use crate::device::irqchip::gic::v2::{SgiSource, GICV2, MAX_CPU_NUM};
+use crate::device::irqchip::gic::v2::{SgiSource, GICV2};
 use crate::device::irqchip::{
     post_guest_irq, reg_range, GuestIrq, PendingR0, Phys, SgiId, Virt, MAINTENANCE_INTERRUPT,
     PPI_BASE, PPI_COUNT,
@@ -140,103 +142,6 @@ impl Zone {
             }
         }
     }
-}
-
-// extend from gicv3, support half-word and byte access.
-fn restrict_bitmask_access(
-    mmio: &mut MMIOAccess,
-    reg_index: usize,
-    bits_per_irq: usize,
-    is_poke: bool,
-    gicd_base: usize,
-) -> HvResult {
-    let zone = this_zone();
-    let zone_r = zone.read();
-    let mut access_mask: usize = 0;
-    /*
-     * In order to avoid division, the number of bits per irq is limited
-     * to powers of 2 for the moment.
-     */
-    let irqs_per_reg = 32 / bits_per_irq;
-    let irq_bits = (1 << bits_per_irq) - 1;
-    /* First, extract the first interrupt affected by this access */
-    let first_irq = reg_index * irqs_per_reg;
-    trace!("restrict_bitmask_access: first_irq: {}", first_irq);
-    trace!("mmio.address: {:#x}", mmio.address);
-    trace!("mmio.size: {:#x}", mmio.size);
-    trace!("mmio.value: {:#x}", mmio.value);
-    for irq in 0..irqs_per_reg {
-        if zone_r.irq_in_zone((first_irq + irq) as _) {
-            trace!("restrict visit irq {}", first_irq + irq);
-            access_mask |= irq_bits << (irq * bits_per_irq);
-        }
-    }
-
-    let mut other_mask: usize = 0;
-    for offset in 0..mmio.size {
-        other_mask |= 0xff << ((mmio.address + offset) % 4) * 8;
-    }
-    trace!(
-        "access_mask: {:#x}, other_mask: {:#x}",
-        access_mask,
-        other_mask
-    );
-
-    // add the mask of the other bits in the register
-    let address = mmio.address & 0xfffffffc;
-    let size = 4;
-    let offset = mmio.address & 0x3;
-    let value = mmio.value << (offset * 8);
-    let real_mask = access_mask & other_mask;
-    trace!("mmio.iswrite: {}", mmio.is_write);
-    trace!(
-        "address: {:#x}, size: {:#x}, value: {:#x}, real_mask: {:#x}",
-        address,
-        size,
-        value,
-        real_mask
-    );
-
-    let offset = mmio.address & 0x3;
-    mmio.address = mmio.address & 0xfffffffc;
-    mmio.size = 4;
-    mmio.value <<= offset * 8;
-    access_mask = access_mask & other_mask;
-
-    if !mmio.is_write {
-        /* Restrict the read value */
-        mmio_perform_access(gicd_base, mmio);
-        mmio.value &= access_mask;
-        mmio.value >>= offset * 8;
-        return Ok(());
-    }
-
-    if !is_poke {
-        trace!("is_poke is false");
-        /*
-         * Modify the existing value of this register by first reading
-         * it into mmio->value
-         * Relies on a spinlock since we need two mmio accesses.
-         */
-        let access_val = mmio.value;
-
-        let _lock = GICD_LOCK.lock();
-
-        mmio.is_write = false;
-        mmio_perform_access(gicd_base, mmio);
-
-        mmio.is_write = true;
-        mmio.value &= !access_mask;
-        mmio.value |= access_val & access_mask;
-        mmio_perform_access(gicd_base, mmio);
-
-        // drop lock automatically here
-    } else {
-        trace!("poke is true");
-        mmio.value &= access_mask;
-        mmio_perform_access(gicd_base, mmio);
-    }
-    Ok(())
 }
 
 // general GIC Distributor register access.
