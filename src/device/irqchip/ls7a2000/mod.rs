@@ -22,9 +22,10 @@ use crate::{
         cpu::this_cpu_id,
         ipi::*,
         register::{read_gcsr_estat, write_gcsr_estat},
+        vcpu::GuestLine,
     },
     consts::MAX_CPU_NUM,
-    device::irqchip::{post_guest_irq, GuestIrqSignal},
+    device::irqchip::{post_guest_irq, GuestIrq},
     zone::Zone,
 };
 use chip::*;
@@ -108,14 +109,17 @@ const INT_IPI: usize = 12;
 /// Drive guest HWI line `irq` of `cpu`; the target applies it at its next
 /// flush. Returns `false` for an invalid CPU or HWI number.
 pub fn post_guest_hwi(cpu: usize, irq: usize, asserted: bool) -> bool {
-    if cpu >= MAX_CPU_NUM || !(INT_HWI0..=INT_HWI7).contains(&irq) {
-        error!(
-            "loongarch64: invalid guest IRQ line: cpu={} irq={} asserted={}",
-            cpu, irq, asserted
-        );
-        return false;
-    }
-    post_guest_irq(cpu, irq, None, GuestIrqSignal::Level(asserted));
+    let line = match GuestLine::hwi(irq) {
+        Some(line) if cpu < MAX_CPU_NUM => line,
+        _ => {
+            error!(
+                "loongarch64: invalid guest IRQ line: cpu={} irq={} asserted={}",
+                cpu, irq, asserted
+            );
+            return false;
+        }
+    };
+    post_guest_irq(cpu, GuestIrq::Line(line, asserted));
     true
 }
 

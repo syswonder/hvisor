@@ -29,6 +29,37 @@ pub const INT_IPI: usize = 12;
 // HWI0..=HWI7 are ESTAT.IS bits 2..=9.
 pub const GUEST_LINES: &[usize] = &[2, 3, 4, 5, 6, 7, 8, 9, INT_IPI];
 
+/// No guest IRQ is edge-triggered.
+#[derive(Clone, Copy, Debug)]
+pub enum GuestEdge {}
+
+impl GuestEdge {
+    pub const fn index(self) -> usize {
+        match self {}
+    }
+}
+
+/// A guest level line: HWI0..=HWI7 or the IPI.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GuestLine(u8);
+
+impl GuestLine {
+    pub const IPI: Self = Self(INT_IPI as u8);
+
+    /// The HWI line at ESTAT bit `irq` (2..=9).
+    pub const fn hwi(irq: usize) -> Option<Self> {
+        if irq >= 2 && irq <= 9 {
+            Some(Self(irq as u8))
+        } else {
+            None
+        }
+    }
+
+    pub const fn index(self) -> usize {
+        self.0 as usize
+    }
+}
+
 const IPI_ENABLE_RESET: u32 = 0xffff_ffff;
 
 pub struct ArchVcpu {
@@ -43,8 +74,8 @@ impl ArchVcpu {
     }
 
     #[inline]
-    pub fn prepare_post(&self, _irq_id: usize, _source_cpu: Option<usize>) -> bool {
-        true
+    pub fn prepare_post(&self, irq: GuestEdge) -> bool {
+        match irq {}
     }
 
     pub fn clear_irq_state(&self) {

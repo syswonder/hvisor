@@ -17,7 +17,7 @@
 #![allow(dead_code)]
 use crate::device::irqchip::gicv2::gic_ref::GicRef;
 use crate::device::irqchip::gicv2::GICV2;
-use crate::device::irqchip::{SGIS_NUM, SPI_RANGE};
+use crate::device::irqchip::{SGIS_NUM, SPI_BASE};
 use spin::{Mutex, Once};
 use tock_registers::interfaces::{Readable, Writeable};
 use tock_registers::register_structs;
@@ -26,7 +26,7 @@ use tock_registers::registers::{ReadOnly, ReadWrite};
 
 // GICV2 interrupt layout.
 pub const GICV2_INTS_MAX: usize = 1024;
-pub const GICV2_PRIVATE_INTS_NUM: usize = SPI_RANGE.start;
+pub const GICV2_PRIVATE_INTS_NUM: usize = SPI_BASE as usize;
 
 // GICD Register numbers;
 pub const GICV2_INT_REGS_NUM: usize = GICV2_INTS_MAX / 32;

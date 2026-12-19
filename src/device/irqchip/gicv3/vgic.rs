@@ -15,10 +15,17 @@
 //
 use super::gicd::GICD_LOCK;
 use super::lpi::pt_pintids_by_vintid;
-use super::lr::{clear_guest_sgi, lr_pending_sgi_mask, MAINTENANCE_INTERRUPT};
+use super::lr::{clear_guest_sgi, lr_pending_sgi_mask};
 use super::CPU_UNUSED_GICR_BASE;
-use crate::device::irqchip::is_spi;
-use crate::device::irqchip::{reg_range, GuestIrqSignal, PendingR0};
+use crate::arch::GuestEdge;
+#[cfg(all(dwc_pcie, dwc_msi))]
+use crate::device::irqchip::Phys;
+use crate::device::irqchip::{
+    post_guest_irq, reg_range, GuestIrq, LpiId, PendingR0, SgiId, SpiId, Virt, HOST_DOORBELL_SGI,
+    MAINTENANCE_INTERRUPT, SGIS_NUM,
+};
+#[cfg(all(dwc_pcie, dwc_msi))]
+use crate::pci::dwc_msi::is_dwc_msi_hwirq;
 use crate::platform::BOARD_MPIDR_MAPPINGS;
 use crate::{
     arch::zone::{GicConfig, HvArchZoneConfig},
@@ -29,7 +36,6 @@ use crate::{
         gicd::*, gicr::*, gits::*, host_gicd_base, host_gicr_base, host_gits_base, PER_GICR_SIZE,
     },
     error::HvResult,
-    hypercall::SGI_IPI_ID,
     memory::{mmio_perform_access, MMIOAccess},
     zone::{this_zone_id, Zone},
 };
@@ -247,10 +253,11 @@ pub fn vgicv3_redist_handler(mmio: &mut MMIOAccess, cpu: usize) -> HvResult {
         reg if reg == GICR_SETLPIR || reg == GICR_CLRLPIR => {
             // The guest names its vINTID; the physical LPIs are hvisor's.
             if mmio.is_write {
-                let vintid = (mmio.value & 0xffffffff) as usize;
-                for pintid in pt_pintids_by_vintid(this_zone_id(), vintid) {
-                    mmio.value = pintid;
-                    mmio_perform_access(gicr_base, mmio);
+                if let Some(vintid) = LpiId::new(mmio.value as u32).map(Virt::new) {
+                    for pintid in pt_pintids_by_vintid(this_zone_id(), vintid) {
+                        mmio.value = pintid.index();
+                        mmio_perform_access(gicr_base, mmio);
+                    }
                 }
             } else {
                 mmio_perform_access(gicr_base, mmio);
@@ -262,9 +269,10 @@ pub fn vgicv3_redist_handler(mmio: &mut MMIOAccess, cpu: usize) -> HvResult {
         GICR_INVLPIR => {
             // Presume that this write is to enable an LPI.
             // Or we need to check all the proptbl created by vm.
-            let vintid = (mmio.value & 0xffffffff) as usize;
-            for pintid in pt_pintids_by_vintid(this_zone_id(), vintid) {
-                enable_one_lpi(pintid);
+            if let Some(vintid) = LpiId::new(mmio.value as u32).map(Virt::new) {
+                for pintid in pt_pintids_by_vintid(this_zone_id(), vintid) {
+                    enable_one_lpi(pintid);
+                }
             }
         }
         reg if reg == GICR_STATUSR
@@ -281,8 +289,8 @@ pub fn vgicv3_redist_handler(mmio: &mut MMIOAccess, cpu: usize) -> HvResult {
             if Arc::ptr_eq(&this_zone(), get_cpu_data(cpu).zone.as_ref().unwrap()) {
                 // avoid linux disable maintenance interrupt
                 if reg == GICR_SGI_BASE + GICR_ICENABLER {
-                    mmio.value &= !(1 << MAINTENANCE_INTERRUPT);
-                    mmio.value &= !(1 << SGI_IPI_ID);
+                    mmio.value &= !(1 << MAINTENANCE_INTERRUPT.raw());
+                    mmio.value &= !(1 << HOST_DOORBELL_SGI.raw());
                 }
 
                 let is_sgi_set_pending = reg == GICR_SGI_BASE + GICR_ISPENDR;
@@ -303,19 +311,14 @@ pub fn vgicv3_redist_handler(mmio: &mut MMIOAccess, cpu: usize) -> HvResult {
                     if mmio.is_write {
                         let mut reg = PendingR0::from_raw(mmio.value as u32);
                         let sgis = reg.sgis();
-                        for irq_id in 0..crate::device::irqchip::SGIS_NUM {
-                            if !sgis.get_bit(irq_id) {
+                        for sgi in Virt::<SgiId>::all() {
+                            if !sgis.get_bit(sgi.index()) {
                                 continue;
                             }
                             if is_sgi_set_pending {
-                                crate::device::irqchip::post_guest_irq(
-                                    cpu,
-                                    irq_id,
-                                    None,
-                                    GuestIrqSignal::Edge,
-                                );
+                                post_guest_irq(cpu, GuestIrq::Edge(GuestEdge::Sgi(sgi)));
                             } else {
-                                clear_guest_sgi(cpu, irq_id);
+                                clear_guest_sgi(cpu, sgi);
                             }
                         }
                         // Preserve physical PPI writes in bits 16..31 only.
@@ -324,11 +327,7 @@ pub fn vgicv3_redist_handler(mmio: &mut MMIOAccess, cpu: usize) -> HvResult {
                         mmio_perform_access(gicr_base, mmio);
                     } else {
                         mmio_perform_access(gicr_base, mmio);
-                        let mut sgis = get_cpu_data(cpu)
-                            .vcpu
-                            .irq
-                            .pending_mask(0, crate::device::irqchip::SGIS_NUM)
-                            as u32;
+                        let mut sgis = get_cpu_data(cpu).vcpu.irq.pending_mask(0, SGIS_NUM) as u32;
                         if cpu == crate::arch::cpu::this_cpu_id() {
                             sgis |= lr_pending_sgi_mask();
                         }
@@ -354,7 +353,7 @@ fn vgicv3_handle_irq_ops(mmio: &mut MMIOAccess, irq: u32) -> HvResult {
     let zone = this_zone();
     let zone_r = zone.read();
 
-    if !is_spi(irq as usize) || !zone_r.irq_in_zone(irq) {
+    if SpiId::new(irq).is_none() || !zone_r.irq_in_zone(irq) {
         debug!(
             "gicd-mmio: skip irq {} access, reg = {:#x?}",
             irq, mmio.address
@@ -401,7 +400,9 @@ pub fn vgicv3_dist_handler(mmio: &mut MMIOAccess, _arg: usize) -> HvResult {
             {
                 // For zone0, the domainmsiinfo is empty, but it will always register the interrupt to cpu0
                 // So this remap operation is needed for other zones
-                if mmio.is_write && crate::pci::dwc_msi::is_dwc_msi_hwirq(irq) {
+                if mmio.is_write
+                    && SpiId::new(irq).is_some_and(|spi| is_dwc_msi_hwirq(Phys::new(spi)))
+                {
                     info!("remap dwc msi hwirq {} to cpu0!", irq);
                     mmio.value = 0;
                 }

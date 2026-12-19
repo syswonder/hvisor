@@ -125,3 +125,21 @@ impl Zone {
         panic!("todo: arch_irqchip_reset")
     }
 }
+
+/// Source CPU of a guest SGI; GICv2 allows CPUs 0-7.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SgiSource(u8);
+
+impl SgiSource {
+    pub const fn new(cpu: usize) -> Option<Self> {
+        if cpu < MAX_CPU_NUM {
+            Some(Self(cpu as u8))
+        } else {
+            None
+        }
+    }
+
+    pub const fn bit(self) -> u8 {
+        1 << self.0
+    }
+}

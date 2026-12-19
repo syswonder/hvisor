@@ -19,6 +19,26 @@ pub const GUEST_IRQ_NR: usize = 256;
 /// Level-triggered bitmap numbers; the rest are edges.
 pub const GUEST_LINES: &[usize] = &[];
 
+/// No guest edge IRQ is posted through `Vcpu.irq` yet.
+#[derive(Clone, Copy, Debug)]
+pub enum GuestEdge {}
+
+impl GuestEdge {
+    pub const fn index(self) -> usize {
+        match self {}
+    }
+}
+
+/// No guest level line exists.
+#[derive(Clone, Copy, Debug)]
+pub enum GuestLine {}
+
+impl GuestLine {
+    pub const fn index(self) -> usize {
+        match self {}
+    }
+}
+
 // Architecture-private vCPU state placeholder.
 // Guest interrupts still go through `PENDING_VECTORS` via `post_guest_vector()`.
 pub struct ArchVcpu;
@@ -29,8 +49,8 @@ impl ArchVcpu {
     }
 
     #[inline]
-    pub fn prepare_post(&self, _irq_id: usize, _source_cpu: Option<usize>) -> bool {
-        true
+    pub fn prepare_post(&self, irq: GuestEdge) -> bool {
+        match irq {}
     }
 
     pub fn clear_irq_state(&self) {}

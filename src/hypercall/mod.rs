@@ -29,6 +29,11 @@ use crate::zone::{
 };
 #[cfg(any(target_arch = "riscv64", target_arch = "x86_64"))]
 use crate::zone::{IrqLifecycleGuard, IrqPostGuard};
+#[cfg(target_arch = "aarch64")]
+use crate::{
+    arch::GuestEdge,
+    device::irqchip::{post_guest_irq, GuestIrq, SpiId, Virt},
+};
 
 use crate::event::{send_event, IPI_EVENT_SHUTDOWN, IPI_EVENT_VIRTIO_PCI_DONE, IPI_EVENT_WAKEUP};
 use core::convert::TryFrom;
@@ -147,7 +152,12 @@ impl<'a> HyperCall<'a> {
 
             #[cfg(target_arch = "aarch64")]
             {
-                crate::device::irqchip::post_guest_spi(target_cpu, irq_id as usize);
+                match SpiId::try_from(irq_id as usize).map(Virt::new) {
+                    Ok(spi) => {
+                        post_guest_irq(target_cpu, GuestIrq::Edge(GuestEdge::SwSpi(spi)));
+                    }
+                    Err(raw) => error!("invalid guest SPI {} for CPU{}", raw, target_cpu),
+                }
                 res_agent.advance_front();
                 continue;
             }

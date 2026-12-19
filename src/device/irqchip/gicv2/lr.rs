@@ -21,11 +21,10 @@ use crate::device::irqchip::gicv2::gicd::GICD;
 use crate::device::irqchip::gicv2::gich::{
     GicHypervisorInterface, GichLr, GICH, GICV2_GICH_HCR_UIE,
 };
-use crate::device::irqchip::{is_ppi, is_sgi, is_spi, SGIS_NUM};
+use crate::device::irqchip::gicv2::SgiSource;
+use crate::device::irqchip::{HwIntId, Injection, IntId, Phys, SgiId, VIntId, Virt, SGIS_NUM};
 use bit_field::BitField;
 use core::sync::atomic::Ordering;
-
-pub const MAINTENANCE_INTERRUPT: u64 = 25;
 
 pub fn flush_current_guest_irqs() {
     let cpu = this_cpu_data();
@@ -39,35 +38,49 @@ pub fn flush_current_guest_irqs() {
 }
 
 fn install_pending_guest_irq(cpu: &crate::cpu_data::PerCpu, irq_id: usize) -> bool {
-    if is_ppi(irq_id) || is_spi(irq_id) {
-        let hw_pending = &cpu.vcpu.arch.hw_pending;
-        let is_hardware = hw_pending.test_and_clear(irq_id);
-        if try_install_irq(irq_id, is_hardware) {
-            return true;
-        }
-        if is_hardware {
-            hw_pending.set(irq_id);
-        }
-        return false;
-    }
-    if !is_sgi(irq_id) {
+    let hw = match IntId::try_from(irq_id) {
+        Ok(IntId::Sgi(sgi)) => return install_sgi(cpu, Virt::new(sgi)),
+        Ok(IntId::Ppi(ppi)) => HwIntId::Ppi(ppi),
+        Ok(IntId::Spi(spi)) => HwIntId::Spi(spi),
         // Returning `false` would mean "LR full" and rearm maintenance
         // forever, so drop it instead.
-        warn!("dropping unexpected guest IRQ {}", irq_id);
+        Ok(IntId::Lpi(_)) | Err(_) => {
+            warn!("dropping unexpected guest IRQ {}", irq_id);
+            return true;
+        }
+    };
+    let vid = Virt::new(hw);
+    let hw_pending = &cpu.vcpu.arch.hw_pending;
+    let is_hardware = hw_pending.test_and_clear(irq_id);
+    let injection = if is_hardware {
+        Injection::hardware(vid.identity())
+    } else {
+        Injection::software(vid.into())
+    };
+    if try_install_irq(injection) {
         return true;
     }
-    let sources = &cpu.vcpu.arch.sgi_source[irq_id];
-    let source_cpu = sources.load(Ordering::Acquire).trailing_zeros() as usize;
-    if source_cpu >= 8 {
+    if is_hardware {
+        hw_pending.set(irq_id);
+    }
+    false
+}
+
+// Install one pending source of the SGI; the others stay in `sgi_source`.
+fn install_sgi(cpu: &crate::cpu_data::PerCpu, sgi: Virt<SgiId>) -> bool {
+    let sources = &cpu.vcpu.arch.sgi_source[sgi.index()];
+    let Some(source_cpu) =
+        SgiSource::new(sources.load(Ordering::Acquire).trailing_zeros() as usize)
+    else {
         // Every source was cleared after the SGI was posted.
         return true;
-    }
-    let source_bit = 1u8 << source_cpu;
+    };
+    let source_bit = source_cpu.bit();
     sources.fetch_and(!source_bit, Ordering::AcqRel);
-    match try_install_software_sgi(irq_id, source_cpu) {
+    match try_install_software_sgi(sgi, source_cpu) {
         SgiInstall::Installed => {
             if sources.load(Ordering::Acquire) != 0 {
-                cpu.vcpu.irq.set(irq_id);
+                cpu.vcpu.irq.set(sgi.index());
             }
             true
         }
@@ -97,7 +110,7 @@ enum SgiInstall {
 // VirtualID, so the same SGI from another source cannot get its own LR. That
 // source waits for the guest to deactivate the current LR, which raises an EOI
 // maintenance interrupt because of `GICH_LR.EOI`.
-fn try_install_software_sgi(irq_id: usize, source_cpu: usize) -> SgiInstall {
+fn try_install_software_sgi(sgi: Virt<SgiId>, source_cpu: SgiSource) -> SgiInstall {
     let gich = GICH.get().unwrap();
     let empty_lrs = empty_lr_mask(gich);
     let mut free_lr = None;
@@ -107,7 +120,7 @@ fn try_install_software_sgi(irq_id: usize, source_cpu: usize) -> SgiInstall {
             continue;
         }
         let mut lr = GichLr::read(index);
-        if lr.vintid() != irq_id {
+        if lr.vintid() != Some(sgi.into()) {
             continue;
         }
         if lr.source_cpu() == source_cpu {
@@ -122,12 +135,14 @@ fn try_install_software_sgi(irq_id: usize, source_cpu: usize) -> SgiInstall {
     let Some(index) = free_lr else {
         return SgiInstall::NoFreeLr;
     };
-    GichLr::new_pending_sgi(irq_id, source_cpu).write(index);
+    GichLr::new_pending_sgi(sgi, source_cpu).write(index);
     SgiInstall::Installed
 }
 
 // Install a PPI or SPI; LRs of the same VirtualID coalesce as for SGIs.
-fn try_install_irq(irq_id: usize, is_hardware: bool) -> bool {
+fn try_install_irq(injection: Injection) -> bool {
+    let vid = injection.vid();
+    let is_hardware = injection.pid().is_some();
     let gich = GICH.get().unwrap();
     let empty_lrs = empty_lr_mask(gich);
     let mut free_lr = None;
@@ -137,12 +152,12 @@ fn try_install_irq(irq_id: usize, is_hardware: bool) -> bool {
             continue;
         }
         let mut lr = GichLr::read(index);
-        if lr.vintid() != irq_id {
+        if lr.vintid() != Some(vid) {
             continue;
         }
         if lr.is_hw() != is_hardware {
             // An INTID is either passthrough or emulated; this is a zone config error.
-            warn!("INTID {} injected as both hardware and software", irq_id);
+            warn!("INTID {} injected as both hardware and software", vid);
         } else if !is_hardware && !lr.is_pending() {
             // Active-only software LRs become pending; pending ones coalesce.
             lr.set_pending(true);
@@ -153,21 +168,26 @@ fn try_install_irq(irq_id: usize, is_hardware: bool) -> bool {
     let Some(index) = free_lr else {
         return false;
     };
-    GichLr::new_pending(irq_id, is_hardware).write(index);
+    GichLr::new_pending(injection).write(index);
     true
 }
 
 /// Inject an IRQ into this pCPU's List registers; when they are full, latch it
-/// on the vCPU and return `false`. `is_hardware` only marks physical PPIs/SPIs.
-pub fn inject_irq(irq_id: usize, is_hardware: bool) -> bool {
-    if try_install_irq(irq_id, is_hardware) {
+/// on the vCPU and return `false`.
+pub fn inject_irq(injection: Injection) -> bool {
+    if try_install_irq(injection) {
         return true;
     }
     let vcpu = &this_cpu_data().vcpu;
-    if is_hardware {
-        vcpu.arch.hw_pending.set(irq_id);
+    match injection {
+        Injection::Software { vid } => {
+            vcpu.irq.set(vid.index());
+        }
+        Injection::Physical { vid, .. } => {
+            vcpu.arch.hw_pending.set(vid.index());
+            vcpu.irq.set(vid.index());
+        }
     }
-    vcpu.irq.set(irq_id);
     change_underflow_maintenance(true);
     false
 }
@@ -178,9 +198,11 @@ pub fn discard_local_guest_irqs() {
     let gich = GICH.get().unwrap();
     let empty_lrs = empty_lr_mask(gich);
     for index in 0..=gich.get_lr_num() as usize {
-        let lr = GichLr::read(index);
-        if !empty_lrs.get_bit(index) && lr.is_hw() {
-            deactivate_physical_irq(lr.pintid());
+        if empty_lrs.get_bit(index) {
+            continue;
+        }
+        if let Some(pid) = GichLr::read(index).pintid() {
+            deactivate_physical_irq(pid);
         }
     }
     gich.clear_all_lr();
@@ -188,40 +210,43 @@ pub fn discard_local_guest_irqs() {
     let vcpu = &this_cpu_data().vcpu;
     vcpu.arch.hw_pending.take_each(|irq_id| {
         vcpu.irq.clear(irq_id);
-        deactivate_physical_irq(irq_id);
+        if let Ok(vid) = Virt::<HwIntId>::try_from(irq_id) {
+            deactivate_physical_irq(vid.identity());
+        }
     });
 }
 
 // Clear the active state through the distributor.
-fn deactivate_physical_irq(irq_id: usize) {
-    if is_ppi(irq_id) || is_spi(irq_id) {
-        GICD.get()
-            .unwrap()
-            .set_icactiver(irq_id / 32, 1 << (irq_id % 32));
-    }
+fn deactivate_physical_irq(pid: Phys<HwIntId>) {
+    let irq_id = pid.raw() as usize;
+    GICD.get()
+        .unwrap()
+        .set_icactiver(irq_id / 32, 1 << (irq_id % 32));
 }
 
-pub fn clear_guest_sgi_pending(target_cpu: usize, irq_id: usize) -> bool {
-    clear_guest_sgi_pending_sources(target_cpu, irq_id, u8::MAX)
+pub fn clear_guest_sgi_pending(target_cpu: usize, sgi: Virt<SgiId>) -> bool {
+    clear_guest_sgi_pending_sources(target_cpu, sgi, u8::MAX)
 }
 
-pub fn clear_guest_sgi_pending_sources(target_cpu: usize, irq_id: usize, source_mask: u8) -> bool {
-    if !is_sgi(irq_id) {
-        return false;
-    }
+pub fn clear_guest_sgi_pending_sources(
+    target_cpu: usize,
+    sgi: Virt<SgiId>,
+    source_mask: u8,
+) -> bool {
     let target = crate::cpu_data::get_cpu_data(target_cpu);
     let control = target.ctrl_lock.lock();
-    target.vcpu.arch.sgi_source[irq_id].fetch_and(!source_mask, Ordering::AcqRel);
-    let pending_cleared = target.vcpu.arch.sgi_source[irq_id].load(Ordering::Acquire) == 0
-        && target.vcpu.irq.clear(irq_id);
+    let sources = &target.vcpu.arch.sgi_source[sgi.index()];
+    sources.fetch_and(!source_mask, Ordering::AcqRel);
+    let pending_cleared =
+        sources.load(Ordering::Acquire) == 0 && target.vcpu.irq.clear(sgi.index());
     drop(control);
     if target_cpu == this_cpu_id() {
-        clear_lr_pending_sgi(irq_id, source_mask);
+        clear_lr_pending_sgi(sgi, source_mask);
     }
     pending_cleared
 }
 
-fn clear_lr_pending_sgi(irq_id: usize, source_mask: u8) {
+fn clear_lr_pending_sgi(sgi: Virt<SgiId>, source_mask: u8) {
     let gich = GICH.get().unwrap();
     let empty_lrs = empty_lr_mask(gich);
     for index in 0..=gich.get_lr_num() as usize {
@@ -229,7 +254,10 @@ fn clear_lr_pending_sgi(irq_id: usize, source_mask: u8) {
             continue;
         }
         let mut lr = GichLr::read(index);
-        if lr.vintid() != irq_id || !lr.is_pending() || !source_mask.get_bit(lr.source_cpu()) {
+        if lr.vintid() != Some(sgi.into())
+            || !lr.is_pending()
+            || source_mask & lr.source_cpu().bit() == 0
+        {
             continue;
         }
         if lr.is_active() {
@@ -240,8 +268,8 @@ fn clear_lr_pending_sgi(irq_id: usize, source_mask: u8) {
             // The freed LR may have carried the EOI request of a deferred
             // source, so hand that source back to the pending bitmap.
             let cpu = this_cpu_data();
-            if cpu.vcpu.arch.sgi_source[irq_id].load(Ordering::Acquire) != 0 {
-                cpu.vcpu.irq.set(irq_id);
+            if cpu.vcpu.arch.sgi_source[sgi.index()].load(Ordering::Acquire) != 0 {
+                cpu.vcpu.irq.set(sgi.index());
             }
         }
     }
@@ -264,10 +292,11 @@ pub(crate) fn read_pending_sgi_lr_summary() -> PendingSgiLrSummary {
             continue;
         }
         let lr = GichLr::read(index);
-        let irq_id = lr.vintid();
-        if is_sgi(irq_id) && lr.is_pending() {
-            summary.pending_mask.set_bit(irq_id, true);
-            summary.source_masks[irq_id].set_bit(lr.source_cpu(), true);
+        if let Some(sgi) = lr.vintid().and_then(VIntId::sgi) {
+            if lr.is_pending() {
+                summary.pending_mask.set_bit(sgi.index(), true);
+                summary.source_masks[sgi.index()] |= lr.source_cpu().bit();
+            }
         }
     }
     summary
@@ -291,13 +320,12 @@ fn handle_sgi_eoi_maintenance() {
         if !eoi_lrs.get_bit(index) {
             continue;
         }
-        let irq_id = GichLr::read(index).vintid();
-        if !is_sgi(irq_id) {
+        let Some(sgi) = GichLr::read(index).vintid().and_then(VIntId::sgi) else {
             continue;
-        }
+        };
         gich.set_lr(index, 0);
-        if cpu.vcpu.arch.sgi_source[irq_id].load(Ordering::Acquire) != 0 {
-            cpu.vcpu.irq.set(irq_id);
+        if cpu.vcpu.arch.sgi_source[sgi.index()].load(Ordering::Acquire) != 0 {
+            cpu.vcpu.irq.set(sgi.index());
         }
     }
 }

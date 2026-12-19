@@ -14,6 +14,10 @@
 // Authors:
 //
 //! Code common to GICv2 and GICv3.
+mod intid;
+mod irq;
+pub(crate) use intid::*;
+pub(crate) use irq::*;
 
 /// ISPENDR0/ICPENDR0 value: SGIs in bits [15:0], PPIs in bits [31:16].
 #[derive(Clone, Copy)]
@@ -44,7 +48,7 @@ pub fn gic_handle_irq() {
     super::gicv3::gic::gicv3_handle_irq_el1();
 }
 
-pub fn gic_send_event(cpu_id: u64, sgi_num: u64) {
+pub fn gic_send_event(cpu_id: u64, sgi: Phys<SgiId>) {
     #[cfg(irq_gicv3)]
     {
         /*Actually, the value passed to ICC_SGI1R_EL1 should be derived from
@@ -61,16 +65,15 @@ pub fn gic_send_event(cpu_id: u64, sgi_num: u64) {
         let (aff3, aff2, aff1, aff0) = cpuid_to_mpidr_affinity(cpu_id);
         let target_list = 1 << aff0;
         let irm: u64 = 0 << 40;
-        let sgi_id: u64 = sgi_num << 24;
+        let sgi_id: u64 = (sgi.raw() as u64) << 24;
         let val: u64 = (aff1 << 16) | (aff2 << 32) | (aff3 << 48) | irm | sgi_id | target_list;
         write_sysreg!(icc_sgi1r_el1, val);
         debug!("write sgi sys value = {:#x}", val);
     }
     #[cfg(irq_gicv2)]
     {
-        let sgi_id: u64 = sgi_num;
         let target_list: u64 = 1 << cpu_id;
-        super::set_sgi_irq(sgi_id as usize, target_list as usize, 0);
+        super::set_sgi_irq(sgi, target_list as usize, 0);
     }
 }
 
