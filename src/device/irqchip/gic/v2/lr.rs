@@ -17,11 +17,11 @@
 // tracking, and the maintenance interrupt.
 use crate::arch::cpu::this_cpu_id;
 use crate::cpu_data::this_cpu_data;
-use crate::device::irqchip::gicv2::gicd::GICD;
-use crate::device::irqchip::gicv2::gich::{
+use crate::device::irqchip::gic::v2::gicd::GICD;
+use crate::device::irqchip::gic::v2::gich::{
     GicHypervisorInterface, GichLr, GICH, GICV2_GICH_HCR_UIE,
 };
-use crate::device::irqchip::gicv2::SgiSource;
+use crate::device::irqchip::gic::v2::SgiSource;
 use crate::device::irqchip::{HwIntId, Injection, IntId, Phys, SgiId, VIntId, Virt, SGIS_NUM};
 use bit_field::BitField;
 use core::sync::atomic::Ordering;
