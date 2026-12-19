@@ -17,16 +17,12 @@ export USE_RUST_TOOL
 
 ifeq ($(ARCH), arm64)
   RUST_TARGET := aarch64-unknown-linux-musl
-  RUST_LINKER ?= aarch64-linux-gnu-gcc
 else ifeq ($(ARCH), riscv)
   RUST_TARGET := riscv64gc-unknown-linux-musl
-  RUST_LINKER ?= riscv64-linux-gnu-gcc
 else ifeq ($(ARCH), x86_64)
   RUST_TARGET := x86_64-unknown-linux-musl
-  RUST_LINKER ?= x86_64-linux-gnu-gcc
 else ifeq ($(ARCH), loongarch)
   RUST_TARGET := loongarch64-unknown-linux-musl
-  RUST_LINKER ?= loongarch64-linux-gnu-gcc
 endif
 
 .PHONY: all help env tools tools-rust driver clean tftp check-kdir check-config-change
@@ -73,7 +69,15 @@ check-config-change:
 
 tools-rust:
 	@if [ -z "$(RUST_TARGET)" ]; then echo "Unsupported ARCH=$(ARCH) for Rust build" >&2; exit 1; fi
-	RUSTFLAGS="-C linker=$(RUST_LINKER) -C target-feature=+crt-static" 		cargo build --manifest-path ../Cargo.toml --release --target $(RUST_TARGET) -p hvisor-tool --bin hvisor-rs
+	@set -e; \
+	linker="$(RUST_LINKER)"; \
+	if [ -z "$$linker" ]; then \
+		sysroot=$$(rustc --print sysroot); \
+		host=$$(rustc -vV | sed -n 's/^host: //p'); \
+		linker="$$sysroot/lib/rustlib/$$host/bin/rust-lld"; \
+	fi; \
+	RUSTFLAGS="-C linker=$$linker -C target-feature=+crt-static" \
+		cargo build --manifest-path ../Cargo.toml --release --target $(RUST_TARGET) -p hvisor-tool --bin hvisor-rs
 	@mkdir -p $(OUTPUT_DIR)
 	cp ../target/$(RUST_TARGET)/release/hvisor-rs $(OUTPUT_DIR)/hvisor
 
