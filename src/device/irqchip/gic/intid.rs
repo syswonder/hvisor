@@ -63,6 +63,14 @@ impl IntId {
         }
     }
 
+    /// For board constants: fails the build on an invalid INTID.
+    pub const fn from_const(raw: u32) -> Self {
+        match Self::new(raw) {
+            Some(id) => id,
+            None => panic!("invalid GIC INTID"),
+        }
+    }
+
     pub const fn raw(self) -> u32 {
         match self {
             Self::Sgi(id) => id.raw(),
@@ -342,4 +350,20 @@ impl Virt<HwIntId> {
     pub const fn identity(self) -> Phys<HwIntId> {
         InDomain::new(self.0)
     }
+}
+
+/// For board constants: the INTIDs in `raw`; fails the build on an
+/// invalid one or one not below `CONFIG_MAX_INTERRUPTS`.
+pub const fn gic_intids<const N: usize>(raw: [u32; N]) -> [IntId; N] {
+    let mut ids = [IntId::Sgi(SgiId(0)); N];
+    let mut i = 0;
+    while i < N {
+        assert!(
+            (raw[i] as usize) < crate::config::CONFIG_MAX_INTERRUPTS,
+            "INTID beyond CONFIG_MAX_INTERRUPTS"
+        );
+        ids[i] = IntId::from_const(raw[i]);
+        i += 1;
+    }
+    ids
 }

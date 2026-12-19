@@ -66,6 +66,12 @@ pub fn platform_root_zone_config() -> HvZoneConfig {
     }
 
     let mut interrupts_bitmap = [0; CONFIG_MAX_INTERRUPTS / CONFIG_INTERRUPTS_BITMAP_BITS_PER_WORD];
+    #[cfg(target_arch = "aarch64")]
+    for id in ROOT_ZONE_IRQS {
+        let word = id.index() / CONFIG_INTERRUPTS_BITMAP_BITS_PER_WORD;
+        interrupts_bitmap[word] |= 1 << (id.index() % CONFIG_INTERRUPTS_BITMAP_BITS_PER_WORD);
+    }
+    #[cfg(not(target_arch = "aarch64"))]
     interrupts_bitmap[..ROOT_ZONE_IRQS_BITMAP.len()].copy_from_slice(&ROOT_ZONE_IRQS_BITMAP);
 
     let mut name = [0; CONFIG_NAME_MAXLEN];
