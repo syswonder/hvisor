@@ -34,7 +34,7 @@ use crate::device::irqchip::gicv2::lr::{
 };
 use crate::device::irqchip::gicv2::GICV2;
 use crate::device::irqchip::gicv2::MAX_CPU_NUM;
-use crate::device::irqchip::{is_sgi, GuestIrqSignal, PendingR0, SGIS_NUM, SPI_RANGE};
+use crate::device::irqchip::{is_sgi, reg_range, GuestIrqSignal, PendingR0, SGIS_NUM, SPI_RANGE};
 use crate::error::HvResult;
 use crate::memory::{mmio_perform_access, MMIOAccess, MemFlags, MemoryRegion};
 use crate::zone::Zone;
@@ -138,10 +138,6 @@ impl Zone {
             }
         }
     }
-}
-
-pub fn reg_range(base: usize, n: usize, size: usize) -> core::ops::Range<usize> {
-    base..(base + n * size)
 }
 
 // extend from gicv3, support half-word and byte access.

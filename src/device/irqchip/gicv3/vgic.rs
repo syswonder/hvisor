@@ -18,7 +18,7 @@ use super::lpi::pt_pintids_by_vintid;
 use super::lr::{clear_guest_sgi, lr_pending_sgi_mask, MAINTENANCE_INTERRUPT};
 use super::CPU_UNUSED_GICR_BASE;
 use crate::device::irqchip::is_spi;
-use crate::device::irqchip::{GuestIrqSignal, PendingR0};
+use crate::device::irqchip::{reg_range, GuestIrqSignal, PendingR0};
 use crate::platform::BOARD_MPIDR_MAPPINGS;
 use crate::{
     arch::zone::{GicConfig, HvArchZoneConfig},
@@ -35,10 +35,6 @@ use crate::{
 };
 use alloc::sync::Arc;
 use bit_field::BitField;
-
-pub fn reg_range(base: usize, n: usize, size: usize) -> core::ops::Range<usize> {
-    base..(base + n * size)
-}
 
 impl Zone {
     pub fn vgicv3_mmio_init(&mut self, arch: &HvArchZoneConfig) {

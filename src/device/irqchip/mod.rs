@@ -174,68 +174,10 @@ pub(crate) fn is_lpi(intid: usize) -> bool {
     intid >= LPI_START
 }
 
-/// ISPENDR0/ICPENDR0 value: SGIs in bits [15:0], PPIs in bits [31:16].
 #[cfg(target_arch = "aarch64")]
-#[derive(Clone, Copy)]
-pub(crate) struct PendingR0(u32);
-
+pub mod gic;
 #[cfg(target_arch = "aarch64")]
-impl PendingR0 {
-    pub fn from_raw(raw: u32) -> Self {
-        Self(raw)
-    }
-
-    pub fn raw(self) -> u32 {
-        self.0
-    }
-
-    pub fn sgis(self) -> u16 {
-        bit_field::BitField::get_bits(&self.0, 0..16) as u16
-    }
-
-    pub fn set_sgis(&mut self, sgis: u16) {
-        bit_field::BitField::set_bits(&mut self.0, 0..16, sgis as u32);
-    }
-}
-
-#[cfg(target_arch = "aarch64")]
-pub fn gic_handle_irq() {
-    #[cfg(irq_gicv2)]
-    gicv2::gic::gicv2_handle_irq();
-    #[cfg(irq_gicv3)]
-    gicv3::gic::gicv3_handle_irq_el1();
-}
-
-#[cfg(target_arch = "aarch64")]
-pub fn gic_send_event(cpu_id: u64, sgi_num: u64) {
-    #[cfg(irq_gicv3)]
-    {
-        /*Actually, the value passed to ICC_SGI1R_EL1 should be derived from
-        the MPIDR of the target CPU. However, since we cannot access this
-        register on the sender side, we have reverse-engineered a value
-        here using the cpu_id.
-        Due to differences in how some CPU implementations (e.g., RK3568 and RK3588)
-        encode affinity values in MPIDR, we use conditional compilation to handle
-        platform-specific mappings between cpu_id and interrupt target affinity.
-        */
-
-        use crate::arch::cpu::cpuid_to_mpidr_affinity;
-        use crate::arch::sysreg::write_sysreg;
-        let (aff3, aff2, aff1, aff0) = cpuid_to_mpidr_affinity(cpu_id);
-        let target_list = 1 << aff0;
-        let irm: u64 = 0 << 40;
-        let sgi_id: u64 = sgi_num << 24;
-        let val: u64 = (aff1 << 16) | (aff2 << 32) | (aff3 << 48) | irm | sgi_id | target_list;
-        write_sysreg!(icc_sgi1r_el1, val);
-        debug!("write sgi sys value = {:#x}", val);
-    }
-    #[cfg(irq_gicv2)]
-    {
-        let sgi_id: u64 = sgi_num;
-        let target_list: u64 = 1 << cpu_id;
-        set_sgi_irq(sgi_id as usize, target_list as usize, 0);
-    }
-}
+pub use gic::*;
 
 impl Zone {
     pub fn virqc_init(&mut self, _config: &HvZoneConfig) {
