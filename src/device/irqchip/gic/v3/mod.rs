@@ -43,7 +43,7 @@ use crate::arch::zone::GicConfig;
 use crate::config::root_zone_config;
 use crate::consts::{self, MAX_CPU_NUM};
 
-use crate::device::irqchip::gicv3::gits::gits_reset;
+use crate::device::irqchip::gic::v3::gits::gits_reset;
 use crate::zone::Zone;
 
 pub static GIC: Once<Gic> = Once::new();

@@ -185,17 +185,17 @@ fn cpuid_to_gicr_affinity(cpu_id: usize) -> u64 {
 fn read_gicr_affinity(base: usize) -> u64 {
     let typer = unsafe {
         core::ptr::read_volatile(
-            (base + crate::device::irqchip::gicv3::gicr::GICR_TYPER) as *const u64,
+            (base + crate::device::irqchip::gic::v3::gicr::GICR_TYPER) as *const u64,
         )
     };
-    (typer & crate::device::irqchip::gicv3::GICR_TYPER_AFFINITY_VALUE_MASK)
-        >> crate::device::irqchip::gicv3::GICR_TYPER_AFFINITY_VALUE_SHIFT
+    (typer & crate::device::irqchip::gic::v3::GICR_TYPER_AFFINITY_VALUE_MASK)
+        >> crate::device::irqchip::gic::v3::GICR_TYPER_AFFINITY_VALUE_SHIFT
 }
 
 fn gicr_base_layout() -> GicrBaseLayout {
     // info!("Calculating GICR base layout...");
-    let gic = crate::device::irqchip::gicv3::GIC.get().unwrap();
-    let possible_num = gic.gicr_size / crate::device::irqchip::gicv3::PER_GICR_SIZE;
+    let gic = crate::device::irqchip::gic::v3::GIC.get().unwrap();
+    let possible_num = gic.gicr_size / crate::device::irqchip::gic::v3::PER_GICR_SIZE;
     let cpu_affinities: [u64; MAX_CPU_NUM] = core::array::from_fn(cpuid_to_gicr_affinity);
 
     let mut cpu_bases = vec![None; MAX_CPU_NUM];
@@ -214,13 +214,13 @@ fn gicr_base_layout() -> GicrBaseLayout {
             unused_bases.push(curr_base);
         }
 
-        curr_base += crate::device::irqchip::gicv3::PER_GICR_SIZE;
+        curr_base += crate::device::irqchip::gic::v3::PER_GICR_SIZE;
 
         // Once all CPUs are matched, remaining GICR frames are all treated as unused.
         if found_cpus == MAX_CPU_NUM {
             for _ in (idx + 1)..possible_num {
                 unused_bases.push(curr_base);
-                curr_base += crate::device::irqchip::gicv3::PER_GICR_SIZE;
+                curr_base += crate::device::irqchip::gic::v3::PER_GICR_SIZE;
             }
             break;
         }

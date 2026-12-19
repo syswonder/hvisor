@@ -14,12 +14,12 @@
 // Authors:
 //    Hangqi Ren <2572131118@qq.com>
 use crate::arch::zone::{GicConfig, Gicv2Config, HvArchZoneConfig};
-use crate::device::irqchip::gicv2::gicc::gicc_init;
-use crate::device::irqchip::gicv2::gicc::GICC;
-use crate::device::irqchip::gicv2::gicd::gicd_init;
-use crate::device::irqchip::gicv2::gicd::GICD;
-use crate::device::irqchip::gicv2::gich::gich_init;
-use crate::device::irqchip::gicv2::gicv::gicv_init;
+use crate::device::irqchip::gic::v2::gicc::gicc_init;
+use crate::device::irqchip::gic::v2::gicc::GICC;
+use crate::device::irqchip::gic::v2::gicd::gicd_init;
+use crate::device::irqchip::gic::v2::gicd::GICD;
+use crate::device::irqchip::gic::v2::gich::gich_init;
+use crate::device::irqchip::gic::v2::gicv::gicv_init;
 use crate::platform::ROOT_ARCH_ZONE_CONFIG;
 use crate::zone::Zone;
 use spin::Once;

@@ -17,7 +17,7 @@
 use crate::arch::GuestEdge;
 use crate::device::irqchip::{gic_send_event, post_guest_irq, GuestIrq, Phys, SgiId, Virt};
 #[cfg(irq_gicv2)]
-use crate::{arch::cpu::this_cpu_id, cpu_data::this_zone, device::irqchip::gicv2::SgiSource};
+use crate::{arch::cpu::this_cpu_id, cpu_data::this_zone, device::irqchip::gic::v2::SgiSource};
 #[cfg(irq_gicv3)]
 use crate::{
     arch::cpu::{cpuid_to_mpidr_affinity, this_cpu_id},

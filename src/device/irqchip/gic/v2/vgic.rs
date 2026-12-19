@@ -18,7 +18,7 @@ use crate::arch::zone::{GicConfig, Gicv2Config, HvArchZoneConfig};
 use crate::arch::GuestEdge;
 use crate::config::{BitmapWord, CONFIG_INTERRUPTS_BITMAP_BITS_PER_WORD};
 use crate::cpu_data::{get_cpu_data, this_zone};
-use crate::device::irqchip::gicv2::gicd::{
+use crate::device::irqchip::gic::v2::gicd::{
     get_max_int_num, GICD, GICD_CPENDSGIR_REG_OFFSET, GICD_CTRL_REG_OFFSET,
     GICD_ICACTIVER_REG_OFFSET, GICD_ICENABLER_REG_OFFSET, GICD_ICFGR_REG_OFFSET,
     GICD_ICPENDR_REG_OFFSET, GICD_IDENTIFICATION_NUM, GICD_IDENTIFICATION_OFFSET,
@@ -29,10 +29,10 @@ use crate::device::irqchip::gicv2::gicd::{
     GICV2_CONFIG_REGS_NUM, GICV2_INT_REGS_NUM, GICV2_PRIO_REGS_NUM, GICV2_SGI_REGS_NUM,
     GICV2_TARGET_REGS_NUM,
 };
-use crate::device::irqchip::gicv2::lr::{
+use crate::device::irqchip::gic::v2::lr::{
     clear_guest_sgi_pending, clear_guest_sgi_pending_sources, read_pending_sgi_lr_summary,
 };
-use crate::device::irqchip::gicv2::{SgiSource, GICV2, MAX_CPU_NUM};
+use crate::device::irqchip::gic::v2::{SgiSource, GICV2, MAX_CPU_NUM};
 use crate::device::irqchip::{
     post_guest_irq, reg_range, GuestIrq, PendingR0, Phys, SgiId, Virt, MAINTENANCE_INTERRUPT,
     PPI_BASE, PPI_COUNT,
