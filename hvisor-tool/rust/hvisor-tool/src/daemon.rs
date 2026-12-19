@@ -37,6 +37,8 @@ mod linux_daemon {
         MmioIrqSink, MmioTransport, VirtioDevice, ZoneInstance, ZoneMemRegion, ZoneMemoryTable,
     };
 
+    #[cfg(feature = "gpu")]
+    use crate::devices::gpu::VirtioGpu;
     use crate::devices::{
         blk::VirtioBlk, console::VirtioConsole, net::VirtioNet, rng::VirtioRng, scmi::VirtioScmi,
     };
@@ -200,6 +202,18 @@ mod linux_daemon {
                                 }
                             }
                             Box::new(VirtioNet::open(tap, mac)?)
+                        }
+                        "gpu" => {
+                            #[cfg(feature = "gpu")]
+                            {
+                                let width = d.req("width")?.as_u32()?;
+                                let height = d.req("height")?.as_u32()?;
+                                Box::new(VirtioGpu::new(width, height)?)
+                            }
+                            #[cfg(not(feature = "gpu"))]
+                            {
+                                return Err("GPU support was not built into hvisor-rs".into());
+                            }
                         }
                         "scmi" => {
                             let parse_ids = |key: &str| -> Result<Vec<u32>, String> {

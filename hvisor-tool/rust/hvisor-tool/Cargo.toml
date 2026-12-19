@@ -14,3 +14,6 @@ hvisor-abi = { path = "../../../abi" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 hvisor-virtio-core = { path = "../virtio-core" }
+
+[features]
+gpu = []

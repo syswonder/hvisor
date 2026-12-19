@@ -26,3 +26,6 @@ pub mod net;
 pub mod rng;
 #[cfg(target_os = "linux")]
 pub mod scmi;
+
+#[cfg(all(target_os = "linux", feature = "gpu"))]
+pub mod gpu;
