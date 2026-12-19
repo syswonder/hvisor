@@ -1,0 +1,6 @@
+[package]
+name = "hvisor-virtio-core"
+version = "0.1.0"
+edition = "2021"
+description = "Transport-independent VirtIO v1.4 core, VirtQueue engine, and per-zone lifecycle management"
+license = "MulanPSL-2.0"

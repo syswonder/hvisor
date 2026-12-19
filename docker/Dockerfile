@@ -43,6 +43,6 @@ RUN curl --proto '=https' --tlsv1.2 -sSf "${RUSTUP_INIT_URL}" \
 ENV PATH="/root/.cargo/bin:${PATH}"
 
 COPY rust-toolchain.toml /tmp/rust-toolchain.toml
-RUN cd /tmp && rustup toolchain install && rm -f /tmp/rust-toolchain.toml
+RUN cd /tmp && rustup toolchain install     && rustup target add         aarch64-unknown-linux-musl         riscv64gc-unknown-linux-musl         x86_64-unknown-linux-musl         loongarch64-unknown-linux-musl     && rm -f /tmp/rust-toolchain.toml
 WORKDIR /workspace
 CMD ["bash"]
