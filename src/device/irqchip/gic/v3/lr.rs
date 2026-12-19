@@ -54,7 +54,7 @@ pub fn flush_current_guest_irqs() {
 
 fn install_pending_guest_irq(vcpu: &Vcpu, irq_id: usize) -> bool {
     let hw = match IntId::try_from(irq_id) {
-        Ok(IntId::Sgi(sgi)) => return try_install_irq(Injection::software(Virt::new(sgi).into())),
+        Ok(IntId::Sgi(sgi)) => return try_install_irq(Injection::software(Virt::new(sgi))),
         Ok(IntId::Ppi(ppi)) => HwIntId::Ppi(ppi),
         Ok(IntId::Spi(spi)) => HwIntId::Spi(spi),
         // Returning `false` would mean "LR full" and rearm maintenance
@@ -69,7 +69,7 @@ fn install_pending_guest_irq(vcpu: &Vcpu, irq_id: usize) -> bool {
     let injection = if is_hardware {
         Injection::hardware(vid.identity())
     } else {
-        Injection::software(vid.into())
+        Injection::software(vid)
     };
     if try_install_irq(injection) {
         return true;
@@ -87,7 +87,7 @@ fn flush_pending_msi_pt(vcpu: &Vcpu, zone_id: usize) -> bool {
         let Some(target) = pt_target_by_slot(slot).filter(|t| t.zone_id == zone_id) else {
             continue;
         };
-        if !try_install_irq(Injection::software(target.vintid.into())) {
+        if !try_install_irq(Injection::software(target.vintid)) {
             pending.set(slot);
             return true;
         }
@@ -98,7 +98,7 @@ fn flush_pending_msi_pt(vcpu: &Vcpu, zone_id: usize) -> bool {
 fn flush_overflowed_virtio_lpis() -> bool {
     let pending = PENDING_VIRQS.get().unwrap();
     while let Some(lpi) = pending.fetch_irq() {
-        if !try_install_irq(Injection::software(lpi.into())) {
+        if !try_install_irq(Injection::software(lpi)) {
             pending.add_irq(lpi);
             return true;
         }
@@ -145,7 +145,7 @@ pub fn inject_irq(injection: Injection) -> bool {
         return true;
     }
     match injection {
-        Injection::Software { vid } => match vid.lpi() {
+        Injection::Software(vid) => match vid.lpi() {
             // Only virtio-pci injects LPIs here; passthrough LPIs come through
             // `gicv3_handle_irq_el1()`.
             Some(lpi) => {
@@ -182,7 +182,7 @@ pub(super) fn handle_passthrough_lpi(pintid: Phys<LpiId>) {
         return;
     }
     // LPIs have no active state to deactivate, so they use software LRs.
-    if try_install_irq(Injection::software(target.vintid.into())) {
+    if try_install_irq(Injection::software(target.vintid)) {
         return;
     }
     vcpu.arch.pending_msi_pt.set(slot);

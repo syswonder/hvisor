@@ -22,7 +22,7 @@ use spin::RwLock;
 #[cfg(not(target_arch = "loongarch64"))]
 use crate::device::irqchip::inject_irq;
 #[cfg(target_arch = "aarch64")]
-use crate::device::irqchip::{Injection, VIntId};
+use crate::device::irqchip::{Injection, SoftwareVid, VIntId};
 use crate::{
     arch::cpu::this_cpu_id,
     cpu_data::this_zone,
@@ -252,11 +252,14 @@ impl MsixTableEntry {
         // info!("entry:{:x?}", self);
         match self.intid {
             #[cfg(target_arch = "aarch64")]
-            Some(x) => match VIntId::try_from(x) {
-                Ok(id) => {
+            Some(x) => match VIntId::try_from(x)
+                .ok()
+                .and_then(|id| SoftwareVid::try_from(id).ok())
+            {
+                Some(id) => {
                     inject_irq(Injection::software(id));
                 }
-                Err(raw) => warn!("dropping invalid MSI-X INTID {:#x}", raw),
+                None => warn!("dropping invalid MSI-X INTID {:#x}", x),
             },
             #[cfg(not(any(target_arch = "aarch64", target_arch = "loongarch64")))]
             Some(x) => {

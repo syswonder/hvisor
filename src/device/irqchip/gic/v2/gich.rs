@@ -17,7 +17,7 @@
 #![allow(dead_code)]
 use crate::device::irqchip::gic::v2::gic_ref::GicRef;
 use crate::device::irqchip::gic::v2::{SgiSource, GICV2};
-use crate::device::irqchip::{HwIntId, Injection, IntId, Phys, SgiId, VIntId, Virt};
+use crate::device::irqchip::{HwIntId, Injection, IntId, Phys, SoftwareVid, VIntId};
 use bit_field::BitField;
 use spin::Once;
 use tock_registers::interfaces::{Readable, Writeable};
@@ -125,22 +125,18 @@ pub fn gich_init(gich_base: usize) {
 pub struct GichLr(u32);
 
 impl GichLr {
-    /// A software (HW=0) SGI from `source_cpu` in the pending state.
-    pub fn new_pending_sgi(sgi: Virt<SgiId>, source_cpu: SgiSource) -> Self {
-        let mut lr = Self(0);
-        lr.0.set_bits(0..10, sgi.raw());
-        lr.0.set_bits(10..13, source_cpu.0 as u32);
-        lr.set_pending(true);
-        lr
-    }
-
-    /// A pending PPI or SPI.
     pub fn new_pending(injection: Injection) -> Self {
         let mut lr = Self(0);
         lr.0.set_bits(0..10, injection.vid().raw());
-        if let Some(pid) = injection.pid() {
-            lr.0.set_bits(10..20, pid.raw());
-            lr.0.set_bit(31, true);
+        match injection {
+            Injection::Physical { pid, .. } => {
+                lr.0.set_bits(10..20, pid.raw());
+                lr.0.set_bit(31, true);
+            }
+            Injection::Software(SoftwareVid::Sgi { source, .. }) => {
+                lr.0.set_bits(10..13, source.0 as u32);
+            }
+            Injection::Software(SoftwareVid::Ppi(_) | SoftwareVid::Spi(_)) => {}
         }
         lr.set_pending(true);
         lr
