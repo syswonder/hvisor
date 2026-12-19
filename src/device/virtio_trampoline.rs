@@ -30,14 +30,17 @@ use crate::device::irqchip::ls7a2000::post_guest_hwi;
 use crate::device::irqchip::pic::ioapic::ioapic_pulse;
 #[cfg(all(plic, target_arch = "riscv64"))]
 use crate::device::irqchip::plic::vplic_pulse;
-#[cfg(target_arch = "aarch64")]
-use crate::device::irqchip::post_guest_spi;
 use crate::platform::IRQ_WAKEUP_VIRTIO_DEVICE;
 #[cfg(any(target_arch = "riscv64", target_arch = "x86_64"))]
 use crate::zone::IrqPostGuard;
 use crate::{
     arch::cpu::this_cpu_id, consts::MAX_WAIT_TIMES, error::HvResult, memory::MMIOAccess,
     zone::this_zone_id,
+};
+#[cfg(target_arch = "aarch64")]
+use crate::{
+    arch::GuestEdge,
+    device::irqchip::{post_guest_irq, GuestIrq, SpiId, Virt},
 };
 use core::{
     fmt::{Debug, Formatter, Result},
@@ -148,7 +151,10 @@ pub fn check_need_wakeup_and_send_ipi(is_send_ipi: &mut bool) {
         #[cfg(target_arch = "loongarch64")]
         post_guest_hwi(root_cpu, IRQ_WAKEUP_VIRTIO_DEVICE, true);
         #[cfg(target_arch = "aarch64")]
-        post_guest_spi(root_cpu, IRQ_WAKEUP_VIRTIO_DEVICE);
+        {
+            const IRQ: SpiId = SpiId::from_const(IRQ_WAKEUP_VIRTIO_DEVICE as u32);
+            post_guest_irq(root_cpu, GuestIrq::Edge(GuestEdge::SwSpi(Virt::new(IRQ))));
+        }
         #[cfg(any(target_arch = "riscv64", target_arch = "x86_64"))]
         let irq_post = IrqPostGuard::lock();
         #[cfg(target_arch = "x86_64")]

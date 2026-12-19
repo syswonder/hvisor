@@ -14,11 +14,13 @@
 // Authors:
 //
 // Physical GICv3 interrupt entry: acknowledge, dispatch and deactivate.
-use super::lr::{handle_maintenance_interrupt, handle_physical_irq, MAINTENANCE_INTERRUPT};
+use super::lr::{handle_maintenance_interrupt, handle_passthrough_lpi, inject_irq};
 use crate::arch::aarch64::sysreg::{read_sysreg, write_sysreg};
-use crate::device::irqchip::{is_lpi, is_sgi, is_spi};
+use crate::device::irqchip::{
+    HwIntId, Injection, IntId, PIntId, Phys, HOST_DOORBELL_SGI, MAINTENANCE_INTERRUPT,
+    VIRTUAL_TIMER,
+};
 use crate::event::{check_events, dispatch_host_events};
-use crate::hypercall::SGI_IPI_ID;
 use core::sync::atomic::AtomicU64;
 
 static TIMER_INTERRUPT_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -26,22 +28,31 @@ static TIMER_INTERRUPT_COUNTER: AtomicU64 = AtomicU64::new(0);
 const TIMER_INTERRUPT_PRINT_INTERVAL: u64 = 50;
 
 pub fn gicv3_handle_irq_el1() {
-    while let Some(irq_id) = pending_irq() {
-        if is_sgi(irq_id) {
-            deactivate_irq(irq_id);
-            if irq_id == SGI_IPI_ID as usize {
-                // SGI 7 is the reserved physical host doorbell. Guest SGIs,
-                // including guest SGI 7, are posted through software state.
-                dispatch_host_events(|| while check_events() {});
-            } else {
-                warn!("unexpected physical SGI {}", irq_id);
+    while let Some(claimed) = claim_irq() {
+        let id = match claimed {
+            Ok(id) => id,
+            Err(raw) => {
+                warn!("unexpected INTID {}", raw);
+                write_sysreg!(icc_eoir1_el1, raw as u64);
+                continue;
             }
-        } else {
-            #[cfg(all(dwc_pcie, dwc_msi))]
-            let mut is_dwc_msi_irq = false;
-
-            if irq_id == 27 {
-                // virtual timer interrupt
+        };
+        let pid = match id.get() {
+            IntId::Sgi(sgi) => {
+                deactivate_irq(id);
+                if sgi == HOST_DOORBELL_SGI {
+                    dispatch_host_events(|| while check_events() {});
+                } else {
+                    warn!("unexpected physical SGI {}", sgi);
+                }
+                continue;
+            }
+            IntId::Ppi(MAINTENANCE_INTERRUPT) => {
+                handle_maintenance_interrupt();
+                deactivate_irq(id);
+                continue;
+            }
+            IntId::Ppi(VIRTUAL_TIMER) => {
                 TIMER_INTERRUPT_COUNTER.fetch_add(1, core::sync::atomic::Ordering::SeqCst);
                 if TIMER_INTERRUPT_COUNTER.load(core::sync::atomic::Ordering::SeqCst)
                     % TIMER_INTERRUPT_PRINT_INTERVAL
@@ -52,53 +63,49 @@ pub fn gicv3_handle_irq_el1() {
                         TIMER_INTERRUPT_COUNTER.load(core::sync::atomic::Ordering::SeqCst)
                     );
                 }
-            } else if irq_id == MAINTENANCE_INTERRUPT as usize {
-                // maintenance interrupt
-                handle_maintenance_interrupt();
-            } else if is_spi(irq_id) || is_lpi(irq_id) {
-                trace!("*** get spi/lpi irq id = {}", irq_id);
+                HwIntId::Ppi(VIRTUAL_TIMER)
+            }
+            IntId::Ppi(ppi) => {
+                warn!("not know irq id = {}", ppi);
+                HwIntId::Ppi(ppi)
+            }
+            IntId::Spi(spi) => {
+                trace!("*** get spi irq id = {}", spi);
 
                 #[cfg(all(dwc_pcie, dwc_msi))]
-                {
-                    if let Some(domain_id) =
-                        crate::pci::dwc_msi::get_domain_id_by_irq(irq_id as u32)
-                    {
-                        is_dwc_msi_irq = true;
-                        crate::pci::dwc_msi::dwc_msi_transfer_and_inject(domain_id, irq_id);
-                    }
+                if let Some(domain_id) = crate::pci::dwc_msi::get_domain_id_by_irq(Phys::new(spi)) {
+                    crate::pci::dwc_msi::dwc_msi_transfer_and_inject(domain_id, Phys::new(spi));
+                    deactivate_irq(id);
+                    continue;
                 }
-            } else {
-                warn!("not know irq id = {}", irq_id);
+                HwIntId::Spi(spi)
             }
-
-            #[cfg(all(dwc_pcie, dwc_msi))]
-            if irq_id != MAINTENANCE_INTERRUPT as usize && !is_dwc_msi_irq {
-                handle_physical_irq(irq_id);
+            IntId::Lpi(lpi) => {
+                trace!("*** get lpi irq id = {}", lpi);
+                handle_passthrough_lpi(Phys::new(lpi));
+                deactivate_irq(id);
+                continue;
             }
-
-            #[cfg(not(all(dwc_pcie, dwc_msi)))]
-            if irq_id != MAINTENANCE_INTERRUPT as usize {
-                handle_physical_irq(irq_id);
-            }
-
-            deactivate_irq(irq_id);
-        }
+        };
+        inject_irq(Injection::hardware(Phys::new(pid)));
+        deactivate_irq(id);
     }
     trace!("handle done")
 }
 
-fn pending_irq() -> Option<usize> {
-    let iar = read_sysreg!(icc_iar1_el1) as usize;
+// `None` when nothing is pending (1023); `Err` for an INTID that names no
+// interrupt, such as 1020..1023.
+fn claim_irq() -> Option<Result<PIntId, u32>> {
+    let iar = read_sysreg!(icc_iar1_el1) as u32;
     if iar == 0x3ff {
-        None
-    } else {
-        Some(iar as _)
+        return None;
     }
+    Some(IntId::try_from(iar).map(PIntId::new))
 }
 
-fn deactivate_irq(irq_id: usize) {
-    write_sysreg!(icc_eoir1_el1, irq_id as u64);
-    if is_sgi(irq_id) || irq_id == MAINTENANCE_INTERRUPT as usize {
-        write_sysreg!(icc_dir_el1, irq_id as u64);
+fn deactivate_irq(id: PIntId) {
+    write_sysreg!(icc_eoir1_el1, id.raw() as u64);
+    if matches!(id.get(), IntId::Sgi(_) | IntId::Ppi(MAINTENANCE_INTERRUPT)) {
+        write_sysreg!(icc_dir_el1, id.raw() as u64);
     }
 }

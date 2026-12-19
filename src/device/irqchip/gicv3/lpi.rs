@@ -27,7 +27,7 @@ use crate::atomic_bits::bitmap_words;
 use crate::config::CONFIG_PASSTHROUGH_LPI_SLOTS;
 use crate::consts::MAX_CPU_NUM;
 use crate::cpu_data::get_cpu_data;
-use crate::device::irqchip::LPI_START;
+use crate::device::irqchip::{LpiId, Phys, Virt, LPI_BASE};
 use alloc::vec::Vec;
 use bit_field::BitField;
 use core::sync::atomic::{AtomicU16, AtomicU64, Ordering};
@@ -39,7 +39,7 @@ pub const PT_LPI_WORDS: usize = bitmap_words(PT_LPI_SLOTS);
 #[derive(Clone, Copy, Debug)]
 pub struct PtLpiTarget {
     pub zone_id: usize,
-    pub vintid: usize,
+    pub vintid: Virt<LpiId>,
     pub vicid: usize,
 }
 
@@ -72,17 +72,17 @@ impl PtLpiEntry {
         }
         Some(PtLpiTarget {
             zone_id: word.get_bits(32..48) as usize,
-            vintid: word.get_bits(0..32) as usize,
+            vintid: Virt::new(LpiId::new(word.get_bits(0..32) as u32)?),
             vicid: self.vicid.load(Ordering::Acquire) as usize,
         })
     }
 
-    fn store(&self, zone_id: usize, vintid: usize, vicid: usize) {
+    fn store(&self, zone_id: usize, vintid: Virt<LpiId>, vicid: usize) {
         self.vicid.store(vicid as u16, Ordering::Relaxed);
         let mut word = 0u64;
         word.set_bit(63, true); // valid
         word.set_bits(32..48, zone_id as u64);
-        word.set_bits(0..32, vintid as u64);
+        word.set_bits(0..32, vintid.raw() as u64);
         self.word.store(word, Ordering::Release);
     }
 
@@ -97,20 +97,23 @@ impl PtLpiEntry {
 
 static PT_LPI_ENTRIES: [PtLpiEntry; PT_LPI_SLOTS] = [const { PtLpiEntry::empty() }; PT_LPI_SLOTS];
 
-pub fn slot_to_pintid(slot: usize) -> usize {
-    LPI_START + slot
+pub fn slot_to_pintid(slot: usize) -> Phys<LpiId> {
+    Phys::new(LpiId::from_const(LPI_BASE + slot as u32))
 }
 
 pub fn pt_target_by_slot(slot: usize) -> Option<PtLpiTarget> {
     PT_LPI_ENTRIES.get(slot)?.load()
 }
 
-pub fn pt_target_by_pintid(pintid: usize) -> Option<(usize, PtLpiTarget)> {
-    let slot = pintid.checked_sub(LPI_START)?;
+pub fn pt_target_by_pintid(pintid: Phys<LpiId>) -> Option<(usize, PtLpiTarget)> {
+    let slot = (pintid.raw() - LPI_BASE) as usize;
     Some((slot, pt_target_by_slot(slot)?))
 }
 
-pub fn pt_pintids_by_vintid(zone_id: usize, vintid: usize) -> impl Iterator<Item = usize> {
+pub fn pt_pintids_by_vintid(
+    zone_id: usize,
+    vintid: Virt<LpiId>,
+) -> impl Iterator<Item = Phys<LpiId>> {
     (0..PT_LPI_SLOTS).filter_map(move |slot| {
         let target = pt_target_by_slot(slot)?;
         (target.zone_id == zone_id && target.vintid == vintid).then(|| slot_to_pintid(slot))
@@ -136,7 +139,7 @@ impl PtLpiRegistry {
     /// the same event is updated in place. Returns the slot, or `None` when
     /// the device is not recorded, the EventID is out of its range, or the
     /// table is full.
-    pub fn map(&mut self, owner: PtLpiOwner, vintid: usize, vicid: usize) -> Option<usize> {
+    pub fn map(&mut self, owner: PtLpiOwner, vintid: Virt<LpiId>, vicid: usize) -> Option<usize> {
         let device = self
             .devices
             .iter()

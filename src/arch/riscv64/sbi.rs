@@ -19,10 +19,10 @@ use super::cpu::ArchCpu;
 use crate::arch::cpu::hartid_to_cpuid;
 #[cfg(isa_sstc)]
 use crate::arch::csr::{write_csr, CSR_VSTIMECMP};
-use crate::arch::vcpu::IRQ_VS_SOFT;
+use crate::arch::vcpu::GuestEdge;
 use crate::consts::{INVALID_ADDRESS, MAX_WAIT_TIMES};
 use crate::cpu_data::{get_cpu_data, this_cpu_data, this_zone, VcpuState};
-use crate::device::irqchip::GuestIrqSignal;
+use crate::device::irqchip::{post_guest_irq, GuestIrq};
 use crate::event::{send_event, IPI_EVENT_SHUTDOWN, IPI_EVENT_WAKEUP};
 use crate::hypercall::{HyperCall, SGI_IPI_ID};
 use crate::memory::{addr, MemFlags, PAGE_SIZE};
@@ -592,12 +592,7 @@ pub fn sbi_ipi_handler(fid: usize, current_cpu: &mut ArchCpu) -> SbiRet {
                     value: 0,
                 };
             };
-            if !crate::device::irqchip::post_guest_irq(
-                cpu_id,
-                IRQ_VS_SOFT,
-                None,
-                GuestIrqSignal::Edge,
-            ) {
+            if !post_guest_irq(cpu_id, GuestIrq::Edge(GuestEdge::VsSoft)) {
                 warn!("SBI: failed to post IPI to hart {}", hart_id);
             }
         }

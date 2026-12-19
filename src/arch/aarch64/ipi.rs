@@ -14,10 +14,10 @@
 // Authors:
 //
 
-use crate::device::irqchip::gic_send_event;
-use crate::device::irqchip::GuestIrqSignal;
+use crate::arch::GuestEdge;
+use crate::device::irqchip::{gic_send_event, post_guest_irq, GuestIrq, Phys, SgiId, Virt};
 #[cfg(irq_gicv2)]
-use crate::{arch::cpu::this_cpu_id, cpu_data::this_zone};
+use crate::{arch::cpu::this_cpu_id, cpu_data::this_zone, device::irqchip::gicv2::SgiSource};
 #[cfg(irq_gicv3)]
 use crate::{
     arch::cpu::{cpuid_to_mpidr_affinity, this_cpu_id},
@@ -34,8 +34,8 @@ impl Sgi1r {
         self.0.get_bits(0..16) as u16
     }
 
-    fn intid(self) -> usize {
-        self.0.get_bits(24..28) as usize
+    fn intid(self) -> Virt<SgiId> {
+        Virt::new(SgiId::from_low_4_bits(self.0.get_bits(24..28)))
     }
 
     // Interrupt Routing Mode: target every PE except the requester.
@@ -86,8 +86,8 @@ struct Sgir(u32);
 
 #[cfg(irq_gicv2)]
 impl Sgir {
-    fn intid(self) -> usize {
-        self.0.get_bits(0..4) as usize
+    fn intid(self) -> Virt<SgiId> {
+        Virt::new(SgiId::from_low_4_bits(self.0.get_bits(0..4) as u64))
     }
 
     fn target_list(self) -> u8 {
@@ -100,7 +100,15 @@ impl Sgir {
 }
 
 pub fn arch_send_event(cpu_id: u64, sgi_num: u64) {
-    gic_send_event(cpu_id, sgi_num);
+    let Some(sgi) = u32::try_from(sgi_num)
+        .ok()
+        .and_then(SgiId::new)
+        .map(Phys::new)
+    else {
+        error!("invalid SGI doorbell {}", sgi_num);
+        return;
+    };
+    gic_send_event(cpu_id, sgi);
 }
 
 pub fn arch_notify_event(cpu_id: u64, sgi_num: u64, _event_id: usize, _queue_was_empty: bool) {
@@ -116,12 +124,7 @@ pub fn handle_guest_sgi1r(value: u64) {
     let source_cpu = this_cpu_id();
     for target_cpu in this_zone().cpu_set().iter() {
         if sgi.targets(target_cpu, source_cpu) {
-            if !crate::device::irqchip::post_guest_irq(
-                target_cpu,
-                sgi.intid(),
-                None,
-                GuestIrqSignal::Edge,
-            ) {
+            if !post_guest_irq(target_cpu, GuestIrq::Edge(GuestEdge::Sgi(sgi.intid()))) {
                 error!(
                     "failed to post guest SGI {} to CPU{}",
                     sgi.intid(),
@@ -145,16 +148,15 @@ pub fn handle_guest_sgir(value: u32) {
 }
 
 #[cfg(irq_gicv2)]
-fn post_guest_sgi(irq_id: usize, target_list: u8, filter: u32) {
+fn post_guest_sgi(sgi: Virt<SgiId>, target_list: u8, filter: u32) {
     let source_cpu = this_cpu_id();
-    // GICv2 can only encode sources 0..8.
-    if source_cpu >= crate::device::irqchip::gicv2::MAX_CPU_NUM {
+    let Some(source) = SgiSource::new(source_cpu) else {
         warn!(
             "GICv2 SGI {} from CPU{} has no valid source",
-            irq_id, source_cpu
+            sgi, source_cpu
         );
         return;
-    }
+    };
     for target_cpu in this_zone().cpu_set().iter() {
         let selected = match filter {
             0 => target_cpu < 8 && target_list.get_bit(target_cpu),
@@ -162,15 +164,8 @@ fn post_guest_sgi(irq_id: usize, target_list: u8, filter: u32) {
             2 => target_cpu == source_cpu,
             _ => false,
         };
-        if selected
-            && !crate::device::irqchip::post_guest_irq(
-                target_cpu,
-                irq_id,
-                Some(source_cpu),
-                GuestIrqSignal::Edge,
-            )
-        {
-            warn!("failed to post guest SGI {} to CPU{}", irq_id, target_cpu);
+        if selected && !post_guest_irq(target_cpu, GuestIrq::Edge(GuestEdge::Sgi(sgi, source))) {
+            warn!("failed to post guest SGI {} to CPU{}", sgi, target_cpu);
         }
     }
 }
