@@ -627,10 +627,14 @@ impl CmdCtx {
 }
 
 fn intercept_virtual_cmd(cmd: &CmdFields) {
-    match cmd.code {
-        ITS_CMD_MAPTI => msix_intercept_its(cmd.dev_id as _, cmd.event, cmd.intid),
-        ITS_CMD_MAPI => msix_intercept_its(cmd.dev_id as _, cmd.event, cmd.event),
-        _ => {}
+    let intid = match cmd.code {
+        ITS_CMD_MAPTI => cmd.intid,
+        ITS_CMD_MAPI => cmd.event,
+        _ => return,
+    };
+    match Virt::<LpiId>::try_from(intid as usize) {
+        Ok(lpi) => msix_intercept_its(cmd.dev_id as _, cmd.event, lpi),
+        Err(raw) => warn!("dropping MSI-X mapping to non-LPI INTID {:#x}", raw),
     }
 }
 
