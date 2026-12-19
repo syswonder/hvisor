@@ -22,7 +22,9 @@ use crate::device::irqchip::gic::v2::gich::{
     GicHypervisorInterface, GichLr, GICH, GICV2_GICH_HCR_UIE,
 };
 use crate::device::irqchip::gic::v2::SgiSource;
-use crate::device::irqchip::{HwIntId, Injection, IntId, Phys, SgiId, VIntId, Virt, SGIS_NUM};
+use crate::device::irqchip::{
+    HwIntId, Injection, IntId, Phys, SgiId, SoftwareVid, VIntId, Virt, SGIS_NUM,
+};
 use bit_field::BitField;
 use core::sync::atomic::Ordering;
 
@@ -55,9 +57,9 @@ fn install_pending_guest_irq(cpu: &crate::cpu_data::PerCpu, irq_id: usize) -> bo
     let injection = if is_hardware {
         Injection::hardware(vid.identity())
     } else {
-        Injection::software(vid.into())
+        Injection::software(vid)
     };
-    if try_install_irq(injection) {
+    if !matches!(try_install_irq(injection), LrInstall::Full) {
         return true;
     }
     if is_hardware {
@@ -77,70 +79,42 @@ fn install_sgi(cpu: &crate::cpu_data::PerCpu, sgi: Virt<SgiId>) -> bool {
     };
     let source_bit = source_cpu.bit();
     sources.fetch_and(!source_bit, Ordering::AcqRel);
-    match try_install_software_sgi(sgi, source_cpu) {
-        SgiInstall::Installed => {
+    let injection = Injection::software(SoftwareVid::Sgi {
+        sgi,
+        source: source_cpu,
+    });
+    match try_install_irq(injection) {
+        LrInstall::Installed => {
             if sources.load(Ordering::Acquire) != 0 {
                 cpu.vcpu.irq.set(sgi.index());
             }
             true
         }
-        SgiInstall::Deferred => {
+        LrInstall::Deferred => {
             // The source stays in `sgi_source`; EOI maintenance reposts it.
             sources.fetch_or(source_bit, Ordering::AcqRel);
             true
         }
-        SgiInstall::NoFreeLr => {
+        LrInstall::Full => {
             sources.fetch_or(source_bit, Ordering::AcqRel);
             false
         }
     }
 }
 
-enum SgiInstall {
+enum LrInstall {
     Installed,
     // Another source of the same SGI occupies an LR; EOI maintenance was
     // requested on that LR.
     Deferred,
-    NoFreeLr,
+    Full,
 }
 
-// Install one SGI source into the local LRs.
-//
 // GICv2 requires every valid LR of a virtual CPU interface to have a unique
 // VirtualID, so the same SGI from another source cannot get its own LR. That
 // source waits for the guest to deactivate the current LR, which raises an EOI
 // maintenance interrupt because of `GICH_LR.EOI`.
-fn try_install_software_sgi(sgi: Virt<SgiId>, source_cpu: SgiSource) -> SgiInstall {
-    let gich = GICH.get().unwrap();
-    let empty_lrs = empty_lr_mask(gich);
-    let mut free_lr = None;
-    for index in 0..=gich.get_lr_num() as usize {
-        if empty_lrs.get_bit(index) {
-            free_lr.get_or_insert(index);
-            continue;
-        }
-        let mut lr = GichLr::read(index);
-        if lr.vintid() != Some(sgi.into()) {
-            continue;
-        }
-        if lr.source_cpu() == source_cpu {
-            lr.set_pending(true);
-            lr.write(index);
-            return SgiInstall::Installed;
-        }
-        lr.set_eoi(true);
-        lr.write(index);
-        return SgiInstall::Deferred;
-    }
-    let Some(index) = free_lr else {
-        return SgiInstall::NoFreeLr;
-    };
-    GichLr::new_pending_sgi(sgi, source_cpu).write(index);
-    SgiInstall::Installed
-}
-
-// Install a PPI or SPI; LRs of the same VirtualID coalesce as for SGIs.
-fn try_install_irq(injection: Injection) -> bool {
+fn try_install_irq(injection: Injection) -> LrInstall {
     let vid = injection.vid();
     let is_hardware = injection.pid().is_some();
     let gich = GICH.get().unwrap();
@@ -155,6 +129,13 @@ fn try_install_irq(injection: Injection) -> bool {
         if lr.vintid() != Some(vid) {
             continue;
         }
+        if let Injection::Software(SoftwareVid::Sgi { source, .. }) = injection {
+            if lr.source_cpu() != source {
+                lr.set_eoi(true);
+                lr.write(index);
+                return LrInstall::Deferred;
+            }
+        }
         if lr.is_hw() != is_hardware {
             // An INTID is either passthrough or emulated; this is a zone config error.
             warn!("INTID {} injected as both hardware and software", vid);
@@ -163,25 +144,32 @@ fn try_install_irq(injection: Injection) -> bool {
             lr.set_pending(true);
             lr.write(index);
         }
-        return true;
+        return LrInstall::Installed;
     }
     let Some(index) = free_lr else {
-        return false;
+        return LrInstall::Full;
     };
     GichLr::new_pending(injection).write(index);
-    true
+    LrInstall::Installed
 }
 
 /// Inject an IRQ into this pCPU's List registers; when they are full, latch it
 /// on the vCPU and return `false`.
 pub fn inject_irq(injection: Injection) -> bool {
-    if try_install_irq(injection) {
+    if matches!(try_install_irq(injection), LrInstall::Installed) {
         return true;
     }
     let vcpu = &this_cpu_data().vcpu;
     match injection {
-        Injection::Software { vid } => {
-            vcpu.irq.set(vid.index());
+        Injection::Software(SoftwareVid::Sgi { sgi, source }) => {
+            vcpu.arch.sgi_source[sgi.index()].fetch_or(source.bit(), Ordering::AcqRel);
+            vcpu.irq.set(sgi.index());
+        }
+        Injection::Software(SoftwareVid::Ppi(ppi)) => {
+            vcpu.irq.set(ppi.index());
+        }
+        Injection::Software(SoftwareVid::Spi(spi)) => {
+            vcpu.irq.set(spi.index());
         }
         Injection::Physical { vid, .. } => {
             vcpu.arch.hw_pending.set(vid.index());
