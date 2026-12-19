@@ -462,5 +462,8 @@ mod tests {
         assert_eq!(HVISOR_SET_EVENTFD, 0x4004_0107);
         assert_eq!(HVISOR_LOAD_IMAGE, 0x4018_0108);
         assert_eq!(HVISOR_DEASSERT_IRQ, 0x4008_010b);
+        assert_eq!(HVISOR_SCMI_CLOCK_IOCTL, 0xc060_0120);
+        assert_eq!(HVISOR_SCMI_RESET_IOCTL, 0xc014_0121);
+        assert_eq!(HVISOR_SCMI_POWER_IOCTL, 0xc054_0122);
     }
 }

@@ -22,14 +22,11 @@
 use std::sync::Arc;
 
 use hvisor_abi::{
-    HvScmiClockArgs, HvScmiClockConfigInfo, HvScmiClockData, HvScmiClockNameInfo,
-    HvScmiClockRateInfo, HvScmiClockRateSetInfo, HvScmiPowerArgs, HvScmiPowerAttr, HvScmiPowerData,
-    HvScmiPowerStateInfo, HvScmiResetArgs, HvScmiResetData, HvScmiResetInfo,
-    HVISOR_SCMI_CLOCK_CONFIG_GET, HVISOR_SCMI_CLOCK_CONFIG_SET, HVISOR_SCMI_CLOCK_DESCRIBE_RATES,
-    HVISOR_SCMI_CLOCK_GET_ATTRIBUTES, HVISOR_SCMI_CLOCK_GET_COUNT, HVISOR_SCMI_CLOCK_NAME_GET,
-    HVISOR_SCMI_CLOCK_RATE_GET, HVISOR_SCMI_CLOCK_RATE_SET, HVISOR_SCMI_POWER_GET_ATTRIBUTES,
-    HVISOR_SCMI_POWER_GET_COUNT, HVISOR_SCMI_POWER_STATE_GET, HVISOR_SCMI_POWER_STATE_SET,
-    HVISOR_SCMI_RESET_GET_COUNT, HVISOR_SCMI_RESET_RESET,
+    HvScmiClockArgs, HvScmiPowerArgs, HvScmiPowerAttr, HvScmiPowerStateInfo, HvScmiResetArgs,
+    HvScmiResetInfo, HVISOR_SCMI_CLOCK_CONFIG_GET, HVISOR_SCMI_CLOCK_CONFIG_SET,
+    HVISOR_SCMI_CLOCK_GET_ATTRIBUTES, HVISOR_SCMI_CLOCK_NAME_GET, HVISOR_SCMI_CLOCK_RATE_GET,
+    HVISOR_SCMI_CLOCK_RATE_SET, HVISOR_SCMI_POWER_GET_ATTRIBUTES, HVISOR_SCMI_POWER_STATE_GET,
+    HVISOR_SCMI_POWER_STATE_SET, HVISOR_SCMI_RESET_RESET,
 };
 use hvisor_virtio_core::{
     device_id, feature, DmaAccess, FeatureSet, NotifyData, VirtQueue, VirtioDevice, VirtioError,
@@ -347,9 +344,7 @@ impl VirtioScmi {
                     return Err(SCMI_ERR_ENTRY);
                 };
                 let mut args = self.zeroed_clock_args();
-                unsafe {
-                    args.u.clock_attr.clock_id = phys_id;
-                }
+                args.u.clock_attr.clock_id = phys_id;
                 self.clock_ioctl(HVISOR_SCMI_CLOCK_GET_ATTRIBUTES, &mut args)?;
                 let attr = unsafe { args.u.clock_attr };
                 let name = source_name(&attr.clock_name);
@@ -388,9 +383,7 @@ impl VirtioScmi {
                 let clock_id = read_u32(request, 4).ok_or(SCMI_ERR_PARAMS)?;
                 let phys_id = self.clock_phys_id(clock_id).ok_or(SCMI_ERR_ENTRY)?;
                 let mut args = self.zeroed_clock_args();
-                unsafe {
-                    args.u.clock_rate_info.clock_id = phys_id;
-                }
+                args.u.clock_rate_info.clock_id = phys_id;
                 self.clock_ioctl(HVISOR_SCMI_CLOCK_RATE_GET, &mut args)?;
                 let rate = unsafe { args.u.clock_rate_info.rate };
                 let mut response = response_for(header, SCMI_SUCCESS);
@@ -407,11 +400,9 @@ impl VirtioScmi {
                     return Err(SCMI_ERR_SUPPORT);
                 }
                 let mut args = self.zeroed_clock_args();
-                unsafe {
-                    args.u.clock_rate_set_info.clock_id = phys_id;
-                    args.u.clock_rate_set_info.flags = flags;
-                    args.u.clock_rate_set_info.rate = ((high as u64) << 32) | low as u64;
-                }
+                args.u.clock_rate_set_info.clock_id = phys_id;
+                args.u.clock_rate_set_info.flags = flags;
+                args.u.clock_rate_set_info.rate = ((high as u64) << 32) | low as u64;
                 self.clock_ioctl(HVISOR_SCMI_CLOCK_RATE_SET, &mut args)?;
                 Ok(response_for(header, SCMI_SUCCESS))
             }
@@ -423,10 +414,8 @@ impl VirtioScmi {
                     return Err(SCMI_ERR_PARAMS);
                 }
                 let mut args = self.zeroed_clock_args();
-                unsafe {
-                    args.u.clock_config_info.clock_id = phys_id;
-                    args.u.clock_config_info.flags = flags;
-                }
+                args.u.clock_config_info.clock_id = phys_id;
+                args.u.clock_config_info.flags = flags;
                 self.clock_ioctl(HVISOR_SCMI_CLOCK_CONFIG_GET, &mut args)?;
                 let config = unsafe { args.u.clock_config_info };
                 let mut response = response_for(header, SCMI_SUCCESS);
@@ -440,10 +429,8 @@ impl VirtioScmi {
                 let attributes = read_u32(request, 8).ok_or(SCMI_ERR_PARAMS)?;
                 let phys_id = self.clock_phys_id(clock_id).ok_or(SCMI_ERR_ENTRY)?;
                 let mut args = self.zeroed_clock_args();
-                unsafe {
-                    args.u.clock_config_info.clock_id = phys_id;
-                    args.u.clock_config_info.config = attributes;
-                }
+                args.u.clock_config_info.clock_id = phys_id;
+                args.u.clock_config_info.config = attributes;
                 self.clock_ioctl(HVISOR_SCMI_CLOCK_CONFIG_SET, &mut args)?;
                 Ok(response_for(header, SCMI_SUCCESS))
             }
@@ -451,9 +438,7 @@ impl VirtioScmi {
                 let clock_id = read_u32(request, 4).ok_or(SCMI_ERR_PARAMS)?;
                 let phys_id = self.clock_phys_id(clock_id).ok_or(SCMI_ERR_ENTRY)?;
                 let mut args = self.zeroed_clock_args();
-                unsafe {
-                    args.u.clock_name_info.clock_id = phys_id;
-                }
+                args.u.clock_name_info.clock_id = phys_id;
                 self.clock_ioctl(HVISOR_SCMI_CLOCK_NAME_GET, &mut args)?;
                 let info = unsafe { args.u.clock_name_info };
                 let name = source_name(&info.name);
@@ -502,13 +487,11 @@ impl VirtioScmi {
                     return Err(SCMI_ERR_SUPPORT);
                 }
                 let mut args = self.zeroed_reset_args();
-                unsafe {
-                    args.u.reset_info = HvScmiResetInfo {
-                        domain_id: phys_id,
-                        flags,
-                        reset_state,
-                    };
-                }
+                args.u.reset_info = HvScmiResetInfo {
+                    domain_id: phys_id,
+                    flags,
+                    reset_state,
+                };
                 self.reset_ioctl(HVISOR_SCMI_RESET_RESET, &mut args)?;
                 log_info(&format!(
                     "SCMI reset domain {domain_id} phys {phys_id} flags={flags:#x} state={reset_state}"
@@ -542,13 +525,11 @@ impl VirtioScmi {
                 let domain_id = read_u32(request, 4).ok_or(SCMI_ERR_PARAMS)?;
                 let phys_id = self.power_phys_id(domain_id).ok_or(SCMI_ERR_ENTRY)?;
                 let mut args = self.zeroed_power_args();
-                unsafe {
-                    args.u.power_attr = HvScmiPowerAttr {
-                        domain_id: phys_id,
-                        flags: 0,
-                        name: [0; 64],
-                    };
-                }
+                args.u.power_attr = HvScmiPowerAttr {
+                    domain_id: phys_id,
+                    flags: 0,
+                    name: [0; 64],
+                };
                 self.power_ioctl(HVISOR_SCMI_POWER_GET_ATTRIBUTES, &mut args)?;
                 let attr = unsafe { args.u.power_attr };
                 let name = source_name(&attr.name);
@@ -566,12 +547,10 @@ impl VirtioScmi {
                     return Err(SCMI_ERR_SUPPORT);
                 }
                 let mut args = self.zeroed_power_args();
-                unsafe {
-                    args.u.power_state_info = HvScmiPowerStateInfo {
-                        domain_id: phys_id,
-                        power_state,
-                    };
-                }
+                args.u.power_state_info = HvScmiPowerStateInfo {
+                    domain_id: phys_id,
+                    power_state,
+                };
                 self.power_ioctl(HVISOR_SCMI_POWER_STATE_SET, &mut args)?;
                 Ok(response_for(header, SCMI_SUCCESS))
             }
@@ -579,12 +558,10 @@ impl VirtioScmi {
                 let domain_id = read_u32(request, 4).ok_or(SCMI_ERR_PARAMS)?;
                 let phys_id = self.power_phys_id(domain_id).ok_or(SCMI_ERR_ENTRY)?;
                 let mut args = self.zeroed_power_args();
-                unsafe {
-                    args.u.power_state_info = HvScmiPowerStateInfo {
-                        domain_id: phys_id,
-                        power_state: 0,
-                    };
-                }
+                args.u.power_state_info = HvScmiPowerStateInfo {
+                    domain_id: phys_id,
+                    power_state: 0,
+                };
                 self.power_ioctl(HVISOR_SCMI_POWER_STATE_GET, &mut args)?;
                 let state = unsafe { args.u.power_state_info.power_state };
                 let mut response = response_for(header, SCMI_SUCCESS);
