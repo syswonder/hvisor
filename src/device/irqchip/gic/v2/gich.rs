@@ -15,8 +15,8 @@
 //    Hangqi Ren <2572131118@qq.com>
 #![allow(unused_variables)]
 #![allow(dead_code)]
-use crate::device::irqchip::gicv2::gic_ref::GicRef;
-use crate::device::irqchip::gicv2::{SgiSource, GICV2};
+use crate::device::irqchip::gic::v2::gic_ref::GicRef;
+use crate::device::irqchip::gic::v2::{SgiSource, GICV2};
 use crate::device::irqchip::{HwIntId, Injection, IntId, Phys, SgiId, VIntId, Virt};
 use bit_field::BitField;
 use spin::Once;

@@ -16,13 +16,13 @@
 #![allow(unused_variables)]
 #![allow(dead_code)]
 
-use crate::device::irqchip::gicv2::gic_ref::GicRef;
-use crate::device::irqchip::gicv2::gicd::GICD;
-use crate::device::irqchip::gicv2::gich::{
+use crate::device::irqchip::gic::v2::gic_ref::GicRef;
+use crate::device::irqchip::gic::v2::gicd::GICD;
+use crate::device::irqchip::gic::v2::gich::{
     GICH, GICV2_GICH_HCR_EN, GICV2_GICH_VMCR_PMR_SHIFT, GICV2_GICH_VMCR_VEM,
     GICV2_GICH_VMCR_VMGRP0EN,
 };
-use crate::device::irqchip::gicv2::GICV2;
+use crate::device::irqchip::gic::v2::GICV2;
 use crate::device::irqchip::MAINTENANCE_INTERRUPT;
 use spin::Once;
 use tock_registers::interfaces::{Readable, Writeable};

@@ -32,7 +32,7 @@ use crate::{
     config::{BitmapWord, CONFIG_INTERRUPTS_BITMAP_BITS_PER_WORD, CONFIG_MAX_INTERRUPTS},
     consts::MAX_CPU_NUM,
     cpu_data::{get_cpu_data, this_zone},
-    device::irqchip::gicv3::{
+    device::irqchip::gic::v3::{
         gicd::*, gicr::*, gits::*, host_gicd_base, host_gicr_base, host_gits_base, PER_GICR_SIZE,
     },
     error::HvResult,
