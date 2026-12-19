@@ -527,13 +527,16 @@ impl DrmDevice {
         transfer_offset: u64,
     ) -> Result<(), String> {
         self.ensure_framebuffer(resource.width, resource.height)?;
-        let fb = self.fb.as_mut().unwrap();
-        if fb.addr.is_null() || fb.dumb_size < resource.hostmem {
-            return Err("DRM framebuffer is smaller than resource".into());
-        }
-        let dest = unsafe { slice::from_raw_parts_mut(fb.addr, fb.dumb_size as usize) };
-        resource.copy_rows(transfer_rect, transfer_offset, dest)?;
-        self.present(fb.fb_id)?;
+        let fb_id = {
+            let fb = self.fb.as_mut().unwrap();
+            if fb.addr.is_null() || fb.dumb_size < resource.hostmem {
+                return Err("DRM framebuffer is smaller than resource".into());
+            }
+            let dest = unsafe { slice::from_raw_parts_mut(fb.addr, fb.dumb_size as usize) };
+            resource.copy_rows(transfer_rect, transfer_offset, dest)?;
+            fb.fb_id
+        };
+        self.present(fb_id)?;
         Ok(())
     }
 }
