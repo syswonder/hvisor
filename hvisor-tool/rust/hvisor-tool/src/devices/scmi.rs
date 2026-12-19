@@ -145,7 +145,7 @@ fn push_u64(buf: &mut Vec<u8>, value: u64) {
     buf.extend_from_slice(&value.to_le_bytes());
 }
 
-fn source_name(bytes: &[i8]) -> Vec<u8> {
+fn source_name(bytes: &[core::ffi::c_char]) -> Vec<u8> {
     bytes.iter().map(|c| *c as u8).collect()
 }
 
