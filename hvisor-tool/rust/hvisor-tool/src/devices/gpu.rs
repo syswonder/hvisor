@@ -361,15 +361,6 @@ impl DrmDevice {
         self.file.as_raw_fd()
     }
 
-    fn connector_mode(&self) -> Result<*mut DrmModeModeInfo, String> {
-        if unsafe { (*self.connector).count_modes } <= 0
-            || unsafe { (*self.connector).modes }.is_null()
-        {
-            return Err("no connector mode".into());
-        }
-        Ok(unsafe { (*self.connector).modes })
-    }
-
     fn destroy_fb(&self, fb: &Framebuffer) {
         unsafe {
             let _ = drmModeRmFB(self.fd(), fb.fb_id);
@@ -553,10 +544,8 @@ impl Drop for DrmDevice {
 }
 
 struct Resource {
-    id: u32,
     width: u32,
     height: u32,
-    format: u32,
     hostmem: u64,
     scanout_bitmask: u32,
     transfer_rect: Rect,
@@ -633,8 +622,6 @@ fn calc_hostmem(width: u32, height: u32) -> u64 {
 struct Scanout {
     width: u32,
     height: u32,
-    x: u32,
-    y: u32,
     resource_id: u32,
 }
 
@@ -666,8 +653,6 @@ impl VirtioGpu {
             scanout: Scanout {
                 width: 0,
                 height: 0,
-                x: 0,
-                y: 0,
                 resource_id: 0,
             },
             requested_width: width,
@@ -705,7 +690,7 @@ impl VirtioGpu {
 
     fn create_2d(&mut self, request: &[u8]) -> Result<Vec<u8>, u32> {
         let resource_id = read_u32(request, 24).ok_or(VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER)?;
-        let format = read_u32(request, 28).ok_or(VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER)?;
+        let _format = read_u32(request, 28).ok_or(VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER)?;
         let width = read_u32(request, 32).ok_or(VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER)?;
         let height = read_u32(request, 36).ok_or(VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER)?;
         if resource_id == 0
@@ -722,10 +707,8 @@ impl VirtioGpu {
         self.resources.insert(
             resource_id,
             Resource {
-                id: resource_id,
                 width,
                 height,
-                format,
                 hostmem,
                 scanout_bitmask: 0,
                 transfer_rect: Rect {
@@ -749,10 +732,7 @@ impl VirtioGpu {
         };
         self.hostmem -= resource.hostmem;
         if resource.scanout_bitmask & 1 != 0 || self.scanout.resource_id == resource_id {
-            self.scanout.resource_id = 0;
-            self.scanout.width = 0;
-            self.scanout.height = 0;
-            self.drm.destroy_framebuffer();
+            self.clear_scanout();
         }
         Ok(ok_nodata())
     }
@@ -763,6 +743,10 @@ impl VirtioGpu {
         let resource_id = read_u32(request, 44).ok_or(VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER)?;
         if scanout_id != 0 {
             return Err(VIRTIO_GPU_RESP_ERR_INVALID_SCANOUT_ID);
+        }
+        if resource_id == 0 {
+            self.clear_scanout();
+            return Ok(ok_nodata());
         }
         let Some(resource) = self.resources.get(&resource_id) else {
             return Err(VIRTIO_GPU_RESP_ERR_INVALID_RESOURCE_ID);
@@ -785,8 +769,6 @@ impl VirtioGpu {
         self.scanout = Scanout {
             width: rect.width,
             height: rect.height,
-            x: rect.x,
-            y: rect.y,
             resource_id,
         };
         log_info(&format!(
@@ -794,6 +776,20 @@ impl VirtioGpu {
             resource_id, rect.width, rect.height, rect.x, rect.y
         ));
         Ok(ok_nodata())
+    }
+
+    fn clear_scanout(&mut self) {
+        if self.scanout.resource_id != 0 {
+            if let Some(old) = self.resources.get_mut(&self.scanout.resource_id) {
+                old.scanout_bitmask &= !1;
+            }
+        }
+        self.scanout = Scanout {
+            width: 0,
+            height: 0,
+            resource_id: 0,
+        };
+        self.drm.destroy_framebuffer();
     }
 
     fn flush(&mut self, request: &[u8]) -> Result<Vec<u8>, u32> {
@@ -1087,13 +1083,6 @@ impl VirtioDevice for VirtioGpu {
         self.handle = None;
         self.resources.clear();
         self.hostmem = 0;
-        self.scanout = Scanout {
-            width: 0,
-            height: 0,
-            x: 0,
-            y: 0,
-            resource_id: 0,
-        };
-        self.drm.destroy_framebuffer();
+        self.clear_scanout();
     }
 }
