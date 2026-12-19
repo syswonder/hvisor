@@ -6,6 +6,7 @@ VIRTIO_GPU ?= n
 VIRTIO_SCMI ?= n
 LIBC ?= gnu
 USE_RUST_TOOL ?= n
+RUST_LIBDRM_DIR ?=
 
 export KDIR
 export ARCH
@@ -15,15 +16,38 @@ export VIRTIO_SCMI
 export LIBC
 export USE_RUST_TOOL
 
-ifeq ($(ARCH), arm64)
-  RUST_TARGET := aarch64-unknown-linux-musl
-else ifeq ($(ARCH), riscv)
-  RUST_TARGET := riscv64gc-unknown-linux-musl
-else ifeq ($(ARCH), x86_64)
-  RUST_TARGET := x86_64-unknown-linux-musl
-else ifeq ($(ARCH), loongarch)
-  RUST_TARGET := loongarch64-unknown-linux-musl
+ifeq ($(VIRTIO_GPU), y)
+  ifeq ($(ARCH), arm64)
+    RUST_TARGET := aarch64-unknown-linux-gnu
+    RUST_DEFAULT_LINKER := aarch64-linux-gnu-gcc
+  else ifeq ($(ARCH), riscv)
+    RUST_TARGET := riscv64gc-unknown-linux-gnu
+    RUST_DEFAULT_LINKER := riscv64-linux-gnu-gcc
+  else ifeq ($(ARCH), x86_64)
+    RUST_TARGET := x86_64-unknown-linux-gnu
+    RUST_DEFAULT_LINKER := x86_64-linux-gnu-gcc
+  else ifeq ($(ARCH), loongarch)
+    RUST_TARGET := loongarch64-unknown-linux-gnu
+    RUST_DEFAULT_LINKER := loongarch64-linux-gnu-gcc
+  endif
+  RUST_CRT_STATIC :=
+  RUST_FEATURES := --features gpu
+else
+  ifeq ($(ARCH), arm64)
+    RUST_TARGET := aarch64-unknown-linux-musl
+  else ifeq ($(ARCH), riscv)
+    RUST_TARGET := riscv64gc-unknown-linux-musl
+  else ifeq ($(ARCH), x86_64)
+    RUST_TARGET := x86_64-unknown-linux-musl
+  else ifeq ($(ARCH), loongarch)
+    RUST_TARGET := loongarch64-unknown-linux-musl
+  endif
+  RUST_DEFAULT_LINKER :=
+  RUST_CRT_STATIC := -C target-feature=+crt-static
+  RUST_FEATURES :=
 endif
+
+RUST_LIBDRM_FLAGS := $(if $(RUST_LIBDRM_DIR),-L $(RUST_LIBDRM_DIR),)
 
 .PHONY: all help env tools tools-rust driver clean tftp check-kdir check-config-change
 
@@ -41,7 +65,8 @@ help:
 	@echo "Compilation targets:"
 	@echo "  all          - Build tools and drivers (default)"
 	@echo "  tools        - Build command-line tools (C by default; set USE_RUST_TOOL=y for Rust)"
-	@echo "  tools-rust   - Build static Rust hvisor-rs binary into $(OUTPUT_DIR)/hvisor"
+	@echo "  tools-rust   - Build Rust hvisor-rs binary into $(OUTPUT_DIR)/hvisor"
+	@echo "                 (musl static by default, glibc dynamic when VIRTIO_GPU=y)"
 	@echo "  driver       - Build kernel modules"
 	@echo "  clean        - Clean build artifacts"
 	@echo ""
@@ -51,6 +76,7 @@ help:
 	@echo "  KDIR=path                    Linux kernel source path (required)"
 	@echo "  VIRTIO_GPU=y|n               Enable GPU support (default: n)"
 	@echo "  VIRTIO_SCMI=y|n              Enable SCMI support (default: n)"
+	@echo "  RUST_LIBDRM_DIR=path        Gnu target directory containing libdrm.so"
 
 env:
 	git submodule update --init --recursive
@@ -72,12 +98,16 @@ tools-rust:
 	@set -e; \
 	linker="$(RUST_LINKER)"; \
 	if [ -z "$$linker" ]; then \
-		sysroot=$$(rustc --print sysroot); \
-		host=$$(rustc -vV | sed -n 's/^host: //p'); \
-		linker="$$sysroot/lib/rustlib/$$host/bin/rust-lld"; \
+		if [ -n "$(RUST_DEFAULT_LINKER)" ]; then \
+			linker="$(RUST_DEFAULT_LINKER)"; \
+		else \
+			sysroot=$$(rustc --print sysroot); \
+			host=$$(rustc -vV | sed -n 's/^host: //p'); \
+			linker="$$sysroot/lib/rustlib/$$host/bin/rust-lld"; \
+		fi; \
 	fi; \
-	RUSTFLAGS="-C linker=$$linker -C target-feature=+crt-static" \
-		cargo build --manifest-path ../Cargo.toml --release --target $(RUST_TARGET) -p hvisor-tool --bin hvisor-rs
+	RUSTFLAGS="-C linker=$$linker $(RUST_CRT_STATIC) $(RUST_LIBDRM_FLAGS)" \
+		cargo build --manifest-path ../Cargo.toml --release --target $(RUST_TARGET) -p hvisor-tool --bin hvisor-rs $(RUST_FEATURES)
 	@mkdir -p $(OUTPUT_DIR)
 	cp ../target/$(RUST_TARGET)/release/hvisor-rs $(OUTPUT_DIR)/hvisor
 

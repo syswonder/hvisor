@@ -25,6 +25,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         device-tree-compiler u-boot-tools \
         qemu-system-hwe qemu-utils-hwe \
         gcc-aarch64-linux-gnu gcc-riscv64-linux-gnu gcc-loongarch64-linux-gnu gcc-x86-64-linux-gnu \
+        libc6-dev-arm64-cross \
         e2fsprogs cpio gzip busybox-static tio \
         mmdebstrap debian-archive-keyring \
     && rm -rf /var/lib/apt/lists/*

@@ -40,6 +40,14 @@ This will generate the tool in `linux/tool/hvisor` and the kernel module in `lin
 
 To build the experimental static Rust implementation (`hvisor-rs`) instead of the C userspace binary, pass `USE_RUST_TOOL=y` (or run `make tools-rust ARCH=<arch>`), which writes the static binary to `output/hvisor`.
 
+The Rust GPU backend uses a glibc target and `libdrm` instead of the musl static target. For an arm64 GPU build, provide the aarch64 libdrm directory:
+
+```bash
+make tools-rust ARCH=arm64 VIRTIO_GPU=y RUST_LIBDRM_DIR=/path/to/aarch64-libdrm
+```
+
+The resulting `hvisor-rs` is dynamically linked against glibc and `libdrm.so.2`; the root filesystem must provide both. The non-GPU Rust build remains musl-static by default.
+
 ## Usage Steps
 
 ### Kernel Module
