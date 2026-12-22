@@ -21,7 +21,7 @@ use crate::device::irqchip::LPI_START;
 use crate::pci::vpci_dev::VpciDevType;
 use crate::{
     consts::MAX_ZONE_NUM, cpu_data::this_zone, device::irqchip::gicv3::gicr::enable_one_lpi,
-    memory::Frame, pci::pci_struct::Bdf,
+    memory::Frame, pci::pci_struct::Bdf, zone::ZoneInner,
 };
 use alloc::{sync::Arc, vec::Vec};
 use bit_field::BitField;
@@ -68,21 +68,6 @@ fn ring_ptr_update(val: usize, page_num: usize) -> usize {
     } else {
         val
     }
-}
-
-fn vicid_to_icid(vicid: u64, cpu_bitmap: u64) -> Option<u64> {
-    let mut count = 0;
-
-    for phys_id in 0..64 {
-        if (cpu_bitmap & (1 << phys_id)) != 0 {
-            if count == vicid {
-                return Some(phys_id);
-            }
-            count += 1;
-        }
-    }
-
-    None
 }
 
 // created by root linux, and make a virtual one to non root
@@ -261,220 +246,198 @@ impl Cmdq {
         self.creadr_list[zone_id] = writer;
     }
 
+    fn insert_cmd(&mut self, zone_id: usize, writer: usize) {
+        assert!(zone_id < MAX_ZONE_NUM, "Invalid zone id");
+
+        let zone_addr = self.phy_base_list[zone_id];
+        let origin_readr = self.creadr_list[zone_id];
+        let vm_page_num = self.cmdq_page_num[zone_id];
+        let vm_cmdq_size = CMDQ_PAGE_SIZE * vm_page_num;
+
+        let cmd_size = if writer < origin_readr {
+            (vm_cmdq_size - origin_readr) + writer
+        } else {
+            writer - origin_readr
+        };
+        let cmd_num = cmd_size / PER_CMD_BYTES;
+
+        debug!("cmd size: {:#x}, cmd num: {:#x}", cmd_size, cmd_num);
+
+        let mut vm_cmdq_addr = zone_addr + origin_readr;
+        for _cmd_id in 0..cmd_num {
+            let v = unsafe { ptr::read_volatile(vm_cmdq_addr as *mut [u64; PER_CMD_QWORD]) };
+            if let Some(new_cmd) = self.analyze_cmd(v) {
+                self.write_host_cmd(new_cmd);
+            }
+            vm_cmdq_addr += PER_CMD_BYTES;
+            vm_cmdq_addr = ring_ptr_update(vm_cmdq_addr - zone_addr, vm_page_num) + zone_addr;
+        }
+        self.run_host_cmds();
+        self.pt_registry.finish_unmap();
+        self.update_creadr(zone_id, writer);
+    }
+
     // Translate one guest command for the physical ITS; `None` drops it.
     fn analyze_cmd(&mut self, value: [u64; 4]) -> Option<[u64; 4]> {
-        let code = (value[0] & 0xff) as usize;
+        let cmd = CmdFields::parse(value);
         let mut new_cmd = value.clone();
         let binding = this_zone();
-        let zone_id = binding.id();
         let zone = binding.read();
-        let cpuset_bitmap = zone.cpu_set().bitmap;
-
-        let vicid_to_icid_checked = |vicid: u64| -> Option<u64> {
-            let icid = vicid_to_icid(vicid, cpuset_bitmap);
-            if icid.is_none() {
-                warn!(
-                    "zone {}: dropping ITS command {:#x} with bad vICID {}",
-                    zone_id, code, vicid
-                );
-            }
-            icid
-        };
-        let set_cmd2_icid = |cmd2: &mut u64, icid: u64| {
-            *cmd2 &= !0xffffu64;
-            *cmd2 |= icid & 0xffff;
-        };
-
-        // vbdf -> bdf
-        let id_32 = (value[0] >> 32) as u32;
-        let domain = (id_32 >> 16) as u8;
-        let vbus = ((id_32 >> 8) & 0xFF) as u8;
-        let vdevice = ((id_32 >> 3) & 0x1F) as u8;
-        let vfunction = (id_32 & 0x07) as u8;
-
-        let vbdf = Bdf::new(domain, vbus, vdevice, vfunction);
-        let (bdf, is_virtual) = match zone.vpci_bus().get(&vbdf) {
-            Some(vdev) => (
-                vdev.read().get_bdf(),
-                vdev.get_dev_type() != VpciDevType::Physical,
-            ),
-            None => (
-                Bdf {
-                    domain,
-                    bus: 0,
-                    device: 0,
-                    function: 0,
-                },
-                false,
-            ),
-        };
+        let ctx = CmdCtx::new(binding.id(), &zone, cmd.dev_id);
 
         // Commands of software-emulated devices stay off the physical ITS.
         // FIXME: `msix_intercept_its()` keeps one global mapping; give
         // virtio-pci a per-zone vITS table instead.
-        let is_device_cmd = matches!(
-            code,
-            ITS_CMD_MAPD
-                | ITS_CMD_MAPTI
-                | ITS_CMD_MAPI
-                | ITS_CMD_MOVI
-                | ITS_CMD_DISCARD
-                | ITS_CMD_INT
-                | ITS_CMD_CLEAR
-                | ITS_CMD_INV
-        );
-        if is_virtual && is_device_cmd {
-            let event = value[1] & 0xffffffff;
-            match code {
-                ITS_CMD_MAPTI => msix_intercept_its(id_32 as _, event, value[1] >> 32),
-                ITS_CMD_MAPI => msix_intercept_its(id_32 as _, event, event),
-                _ => {}
-            }
+        if ctx.is_virtual && cmd.is_device_cmd() {
+            intercept_virtual_cmd(&cmd);
             return None;
         }
 
-        let phys_id_32 = ((bdf.domain as u32) << 16)
-            | ((bdf.bus as u32) << 8)
-            | ((bdf.device as u32) << 3)
-            | (bdf.function as u32);
-
-        // new_cmd[0] = cmd0_tmp
-        // CLEAR DISCARD INT INV MAPD MAPI MAPTI MOVI
-        let cmd0_tmp = (value[0] & 0xffffffff) | ((phys_id_32 as u64) << 32);
-
-        let pt_owner = |event: u64| PtLpiOwner {
-            zone_id,
-            vdev_id: id_32,
-            event_id: event as u32,
-        };
-
-        match code {
-            ITS_CMD_MAPI => {
-                new_cmd[0] = cmd0_tmp;
-
-                let event = value[1] & 0xffffffff;
-                let vicid = value[2] & 0xffff;
-                let icid = vicid_to_icid_checked(vicid)?;
-                set_cmd2_icid(&mut new_cmd[2], icid);
-                self.map_passthrough_lpi(&mut new_cmd, pt_owner(event), event, vicid)?;
-                debug!(
-                    "MAPI cmd, for vbdf {:#x}:{:#x}:{:#x}:{:#x} -> {:#x}:{:#x}:{:#x}:{:#x}, event = intid = {:#x} -> vicid {:#x} (icid {:#x})",
-                    domain, vbus, vdevice, vfunction,
-                    bdf.domain, bdf.bus, bdf.device, bdf.function,
-                    event,
-                    vicid,
-                    icid
-                );
-            }
-            ITS_CMD_MAPD => {
-                new_cmd[0] = cmd0_tmp;
-
-                let itt_base = value[2] & 0x000fffffffffff00; // the lowest 8 bits are zeros
-                let Ok((phys_itt_base, ..)) =
-                    (unsafe { zone.gpm().page_table_query(itt_base as _) })
-                else {
-                    warn!(
-                        "zone {}: dropping MAPD with unmapped ITT {:#x}",
-                        zone_id, itt_base
-                    );
-                    return None;
-                };
-                new_cmd[2] &= !0x000fffffffffff00u64;
-                new_cmd[2] |= phys_itt_base as u64;
-                if zone.vpci_bus().get(&vbdf).is_some() {
-                    let valid = value[2].get_bit(63);
-                    let event_id_bits = value[1].get_bits(0..5) as u32 + 1;
-                    self.pt_registry.map_device(
-                        zone_id,
-                        id_32,
-                        valid.then_some((phys_id_32, event_id_bits)),
-                    );
-                }
-                debug!(
-                    "MAPD cmd, set ITT: {:#x} to vbdf {:#x}:{:#x}:{:#x}:{:#x} -> {:#x}:{:#x}:{:#x}:{:#x}",
-                    phys_itt_base,
-                    domain, vbus, vdevice, vfunction,
-                    bdf.domain, bdf.bus, bdf.device, bdf.function
-                );
-            }
-            ITS_CMD_MAPTI => {
-                new_cmd[0] = cmd0_tmp;
-                let event = value[1] & 0xffffffff;
-                let intid = value[1] >> 32;
-                let vicid = value[2] & 0xffff;
-                let icid = vicid_to_icid_checked(vicid)?;
-                set_cmd2_icid(&mut new_cmd[2], icid);
-                self.map_passthrough_lpi(&mut new_cmd, pt_owner(event), intid, vicid)?;
-                debug!(
-                    "MAPTI cmd, for vbdf {:#x}:{:#x}:{:#x}:{:#x} -> {:#x}:{:#x}:{:#x}:{:#x}, event {:#x} -> vicid {:#x} (icid {:#x}) + intid {:#x}",
-                    domain, vbus, vdevice, vfunction,
-                    bdf.domain, bdf.bus, bdf.device, bdf.function,
-                    event,
-                    vicid,
-                    icid,
-                    intid
-                );
-            }
-            ITS_CMD_MAPC => {
-                let vicid = value[2] & 0xffff;
-                let icid = vicid_to_icid_checked(vicid)?;
-                set_cmd2_icid(&mut new_cmd[2], icid);
-                let rd_base = (value[2] >> 16) & 0x7ffffffff;
-                debug!(
-                    "MAPC cmd, vicid {:#x} (icid {:#x}) -> redist {:#x}",
-                    vicid, icid, rd_base
-                );
+        match cmd.code {
+            ITS_CMD_MAPD => self.cmd_mapd(&cmd, &ctx, &zone, &mut new_cmd)?,
+            ITS_CMD_MAPC => self.cmd_mapc(&cmd, &ctx, &mut new_cmd)?,
+            ITS_CMD_MAPTI => self.cmd_mapti(&cmd, &ctx, &mut new_cmd)?,
+            ITS_CMD_MAPI => self.cmd_mapi(&cmd, &ctx, &mut new_cmd)?,
+            ITS_CMD_MOVI => self.cmd_movi(&cmd, &ctx, &mut new_cmd)?,
+            ITS_CMD_DISCARD => self.cmd_discard(&cmd, &ctx, &mut new_cmd),
+            ITS_CMD_CLEAR | ITS_CMD_INT | ITS_CMD_INV => {
+                self.forward_device_cmd(&cmd, &ctx, &mut new_cmd)
             }
             ITS_CMD_SYNC => {
                 debug!("SYNC cmd");
             }
-            ITS_CMD_CLEAR => {
-                new_cmd[0] = cmd0_tmp;
-                debug!("CLEAR cmd");
-            }
-            ITS_CMD_DISCARD => {
-                new_cmd[0] = cmd0_tmp;
-                let event = (value[1] & 0xffffffff) as u32;
-                if let Some(slot) = self.pt_registry.find(zone_id, id_32, event) {
-                    self.pt_registry.unmap(slot);
-                }
-                debug!("DISCARD cmd");
-            }
-            ITS_CMD_INT => {
-                new_cmd[0] = cmd0_tmp;
-                debug!("INT cmd");
-            }
-            ITS_CMD_INV => {
-                new_cmd[0] = cmd0_tmp;
-                debug!("INV cmd");
-            }
             ITS_CMD_INVALL => {
                 debug!("INVALL cmd");
             }
-            ITS_CMD_MOVI => {
-                new_cmd[0] = cmd0_tmp;
-
-                let vicid = value[2] & 0xffff;
-                let icid = vicid_to_icid_checked(vicid)?;
-                set_cmd2_icid(&mut new_cmd[2], icid);
-                let event = (value[1] & 0xffffffff) as u32;
-                if let Some(slot) = self.pt_registry.find(zone_id, id_32, event) {
-                    self.pt_registry.set_vicid(slot, vicid as usize);
-                }
-                debug!(
-                    "MOVI, for vbdf {:#x}:{:#x}:{:#x}:{:#x} -> {:#x}:{:#x}:{:#x}:{:#x}, new vicid({}) -> icid({})",
-                    domain, vbus, vdevice, vfunction,
-                    bdf.domain, bdf.bus, bdf.device, bdf.function,
-                    vicid,
-                    icid
-                );
-            }
             _ => {
-                debug!("other cmd, code: 0x{:x}", code);
+                debug!("other cmd, code: 0x{:x}", cmd.code);
             }
         }
 
         Some(new_cmd)
+    }
+
+    fn cmd_mapd(
+        &mut self,
+        cmd: &CmdFields,
+        ctx: &CmdCtx,
+        zone: &ZoneInner,
+        new_cmd: &mut [u64; 4],
+    ) -> Option<()> {
+        new_cmd[0] = ctx.phys_cmd0(cmd);
+
+        let itt_base = cmd.raw[2] & 0x000fffffffffff00; // the lowest 8 bits are zeros
+        let Ok((phys_itt_base, ..)) = (unsafe { zone.gpm().page_table_query(itt_base as _) })
+        else {
+            warn!(
+                "zone {}: dropping MAPD with unmapped ITT {:#x}",
+                ctx.zone_id, itt_base
+            );
+            return None;
+        };
+        new_cmd[2] &= !0x000fffffffffff00u64;
+        new_cmd[2] |= phys_itt_base as u64;
+        if zone.vpci_bus().get(&ctx.vbdf).is_some() {
+            let valid = cmd.raw[2].get_bit(63);
+            let event_id_bits = cmd.raw[1].get_bits(0..5) as u32 + 1;
+            self.pt_registry.map_device(
+                ctx.zone_id,
+                cmd.dev_id,
+                valid.then_some((ctx.phys_id, event_id_bits)),
+            );
+        }
+        debug!(
+            "MAPD cmd, set ITT: {:#x} to vbdf {:#x}:{:#x}:{:#x}:{:#x} -> {:#x}:{:#x}:{:#x}:{:#x}",
+            phys_itt_base,
+            ctx.vbdf.domain,
+            ctx.vbdf.bus,
+            ctx.vbdf.device,
+            ctx.vbdf.function,
+            ctx.bdf.domain,
+            ctx.bdf.bus,
+            ctx.bdf.device,
+            ctx.bdf.function
+        );
+        Some(())
+    }
+
+    fn cmd_mapc(&self, cmd: &CmdFields, ctx: &CmdCtx, new_cmd: &mut [u64; 4]) -> Option<()> {
+        let icid = ctx.icid(cmd)?;
+        set_cmd2_icid(&mut new_cmd[2], icid);
+        let rd_base = (cmd.raw[2] >> 16) & 0x7ffffffff;
+        debug!(
+            "MAPC cmd, vicid {:#x} (icid {:#x}) -> redist {:#x}",
+            cmd.vicid, icid, rd_base
+        );
+        Some(())
+    }
+
+    fn cmd_mapti(&mut self, cmd: &CmdFields, ctx: &CmdCtx, new_cmd: &mut [u64; 4]) -> Option<()> {
+        new_cmd[0] = ctx.phys_cmd0(cmd);
+        let icid = ctx.icid(cmd)?;
+        set_cmd2_icid(&mut new_cmd[2], icid);
+        self.map_passthrough_lpi(new_cmd, ctx.pt_owner(cmd), cmd.intid, cmd.vicid)?;
+        debug!(
+            "MAPTI cmd, for vbdf {:#x}:{:#x}:{:#x}:{:#x} -> {:#x}:{:#x}:{:#x}:{:#x}, event {:#x} -> vicid {:#x} (icid {:#x}) + intid {:#x}",
+            ctx.vbdf.domain, ctx.vbdf.bus, ctx.vbdf.device, ctx.vbdf.function,
+            ctx.bdf.domain, ctx.bdf.bus, ctx.bdf.device, ctx.bdf.function,
+            cmd.event,
+            cmd.vicid,
+            icid,
+            cmd.intid
+        );
+        Some(())
+    }
+
+    fn cmd_mapi(&mut self, cmd: &CmdFields, ctx: &CmdCtx, new_cmd: &mut [u64; 4]) -> Option<()> {
+        new_cmd[0] = ctx.phys_cmd0(cmd);
+
+        let icid = ctx.icid(cmd)?;
+        set_cmd2_icid(&mut new_cmd[2], icid);
+        self.map_passthrough_lpi(new_cmd, ctx.pt_owner(cmd), cmd.event, cmd.vicid)?;
+        debug!(
+            "MAPI cmd, for vbdf {:#x}:{:#x}:{:#x}:{:#x} -> {:#x}:{:#x}:{:#x}:{:#x}, event = intid = {:#x} -> vicid {:#x} (icid {:#x})",
+            ctx.vbdf.domain, ctx.vbdf.bus, ctx.vbdf.device, ctx.vbdf.function,
+            ctx.bdf.domain, ctx.bdf.bus, ctx.bdf.device, ctx.bdf.function,
+            cmd.event,
+            cmd.vicid,
+            icid
+        );
+        Some(())
+    }
+
+    fn cmd_movi(&mut self, cmd: &CmdFields, ctx: &CmdCtx, new_cmd: &mut [u64; 4]) -> Option<()> {
+        new_cmd[0] = ctx.phys_cmd0(cmd);
+
+        let icid = ctx.icid(cmd)?;
+        set_cmd2_icid(&mut new_cmd[2], icid);
+        let event = cmd.event as u32;
+        if let Some(slot) = self.pt_registry.find(ctx.zone_id, cmd.dev_id, event) {
+            self.pt_registry.set_vicid(slot, cmd.vicid as usize);
+        }
+        debug!(
+            "MOVI, for vbdf {:#x}:{:#x}:{:#x}:{:#x} -> {:#x}:{:#x}:{:#x}:{:#x}, new vicid({}) -> icid({})",
+            ctx.vbdf.domain, ctx.vbdf.bus, ctx.vbdf.device, ctx.vbdf.function,
+            ctx.bdf.domain, ctx.bdf.bus, ctx.bdf.device, ctx.bdf.function,
+            cmd.vicid,
+            icid
+        );
+        Some(())
+    }
+
+    fn cmd_discard(&mut self, cmd: &CmdFields, ctx: &CmdCtx, new_cmd: &mut [u64; 4]) {
+        new_cmd[0] = ctx.phys_cmd0(cmd);
+        let event = cmd.event as u32;
+        if let Some(slot) = self.pt_registry.find(ctx.zone_id, cmd.dev_id, event) {
+            self.pt_registry.unmap(slot);
+        }
+        debug!("DISCARD cmd");
+    }
+
+    // CLEAR, INT and INV only need the physical DeviceID.
+    fn forward_device_cmd(&self, cmd: &CmdFields, ctx: &CmdCtx, new_cmd: &mut [u64; 4]) {
+        new_cmd[0] = ctx.phys_cmd0(cmd);
+        debug!("forward cmd {:#x}", cmd.code);
     }
 
     // Map one EventID of a passthrough device to a hvisor-allocated physical
@@ -504,38 +467,6 @@ impl Cmdq {
         enable_one_lpi(pintid);
         debug!("vINTID {:#x} -> pINTID {:#x}", vintid, pintid);
         Some(())
-    }
-
-    fn insert_cmd(&mut self, zone_id: usize, writer: usize) {
-        assert!(zone_id < MAX_ZONE_NUM, "Invalid zone id");
-
-        let zone_addr = self.phy_base_list[zone_id];
-        let origin_readr = self.creadr_list[zone_id];
-        let vm_page_num = self.cmdq_page_num[zone_id];
-        let vm_cmdq_size = CMDQ_PAGE_SIZE * vm_page_num;
-
-        let cmd_size = if writer < origin_readr {
-            // cmdq wrap
-            (vm_cmdq_size - origin_readr) + writer
-        } else {
-            writer - origin_readr
-        };
-        let cmd_num = cmd_size / PER_CMD_BYTES;
-
-        debug!("cmd size: {:#x}, cmd num: {:#x}", cmd_size, cmd_num);
-
-        let mut vm_cmdq_addr = zone_addr + origin_readr;
-        for _cmd_id in 0..cmd_num {
-            let v = unsafe { ptr::read_volatile(vm_cmdq_addr as *mut [u64; PER_CMD_QWORD]) };
-            if let Some(new_cmd) = self.analyze_cmd(v) {
-                self.write_host_cmd(new_cmd);
-            }
-            vm_cmdq_addr += PER_CMD_BYTES;
-            vm_cmdq_addr = ring_ptr_update(vm_cmdq_addr - zone_addr, vm_page_num) + zone_addr;
-        }
-        self.run_host_cmds();
-        self.pt_registry.finish_unmap();
-        self.update_creadr(zone_id, writer);
     }
 
     // Queue one command; `run_host_cmds()` submits it.
@@ -569,6 +500,151 @@ impl Cmdq {
             }
         }
     }
+}
+
+// A guest ITS command. Each field is read from the bits it occupies in
+// the commands that have it; a command uses only some of the fields,
+// e.g. MAPD has no EventID or ICID, and MAPC no DeviceID.
+struct CmdFields {
+    raw: [u64; 4],
+    code: usize,
+    dev_id: u32,
+    event: u64,
+    intid: u64,
+    vicid: u64,
+}
+
+impl CmdFields {
+    fn parse(value: [u64; 4]) -> Self {
+        Self {
+            raw: value,
+            code: (value[0] & 0xff) as usize,
+            dev_id: (value[0] >> 32) as u32,
+            event: value[1] & 0xffffffff,
+            intid: value[1] >> 32,
+            vicid: value[2] & 0xffff,
+        }
+    }
+
+    fn is_device_cmd(&self) -> bool {
+        matches!(
+            self.code,
+            ITS_CMD_MAPD
+                | ITS_CMD_MAPTI
+                | ITS_CMD_MAPI
+                | ITS_CMD_MOVI
+                | ITS_CMD_DISCARD
+                | ITS_CMD_CLEAR
+                | ITS_CMD_INT
+                | ITS_CMD_INV
+        )
+    }
+}
+
+// The zone that issued the command, and the device the command's DeviceID
+// refers to: the guest and physical BDF, the physical DeviceID, and whether
+// the device is virtual rather than passthrough.
+struct CmdCtx {
+    zone_id: usize,
+    cpuset_bitmap: u64,
+    vbdf: Bdf,
+    bdf: Bdf,
+    is_virtual: bool,
+    phys_id: u32,
+}
+
+impl CmdCtx {
+    fn new(zone_id: usize, zone: &ZoneInner, dev_id: u32) -> Self {
+        // vbdf -> bdf
+        let domain = (dev_id >> 16) as u8;
+        let vbus = ((dev_id >> 8) & 0xFF) as u8;
+        let vdevice = ((dev_id >> 3) & 0x1F) as u8;
+        let vfunction = (dev_id & 0x07) as u8;
+
+        let vbdf = Bdf::new(domain, vbus, vdevice, vfunction);
+        let (bdf, is_virtual) = match zone.vpci_bus().get(&vbdf) {
+            Some(vdev) => (
+                vdev.read().get_bdf(),
+                vdev.get_dev_type() != VpciDevType::Physical,
+            ),
+            None => (
+                Bdf {
+                    domain,
+                    bus: 0,
+                    device: 0,
+                    function: 0,
+                },
+                false,
+            ),
+        };
+
+        let phys_id = ((bdf.domain as u32) << 16)
+            | ((bdf.bus as u32) << 8)
+            | ((bdf.device as u32) << 3)
+            | (bdf.function as u32);
+
+        Self {
+            zone_id,
+            cpuset_bitmap: zone.cpu_set().bitmap,
+            vbdf,
+            bdf,
+            is_virtual,
+            phys_id,
+        }
+    }
+
+    // cmd[0] with the physical DeviceID, for
+    // CLEAR DISCARD INT INV MAPD MAPI MAPTI MOVI.
+    fn phys_cmd0(&self, cmd: &CmdFields) -> u64 {
+        (cmd.raw[0] & 0xffffffff) | ((self.phys_id as u64) << 32)
+    }
+
+    fn icid(&self, cmd: &CmdFields) -> Option<u64> {
+        let icid = vicid_to_icid(cmd.vicid, self.cpuset_bitmap);
+        if icid.is_none() {
+            warn!(
+                "zone {}: dropping ITS command {:#x} with bad vICID {}",
+                self.zone_id, cmd.code, cmd.vicid
+            );
+        }
+        icid
+    }
+
+    fn pt_owner(&self, cmd: &CmdFields) -> PtLpiOwner {
+        PtLpiOwner {
+            zone_id: self.zone_id,
+            vdev_id: cmd.dev_id,
+            event_id: cmd.event as u32,
+        }
+    }
+}
+
+fn intercept_virtual_cmd(cmd: &CmdFields) {
+    match cmd.code {
+        ITS_CMD_MAPTI => msix_intercept_its(cmd.dev_id as _, cmd.event, cmd.intid),
+        ITS_CMD_MAPI => msix_intercept_its(cmd.dev_id as _, cmd.event, cmd.event),
+        _ => {}
+    }
+}
+
+fn vicid_to_icid(vicid: u64, cpu_bitmap: u64) -> Option<u64> {
+    let mut count = 0;
+
+    for phys_id in 0..64 {
+        if (cpu_bitmap & (1 << phys_id)) != 0 {
+            if count == vicid {
+                return Some(phys_id);
+            }
+            count += 1;
+        }
+    }
+
+    None
+}
+
+fn set_cmd2_icid(cmd2: &mut u64, icid: u64) {
+    *cmd2 &= !0xffffu64;
+    *cmd2 |= icid & 0xffff;
 }
 
 static DT_LIST: RwLock<Vec<Arc<RwLock<DeviceTable>>>> = RwLock::new(vec![]);

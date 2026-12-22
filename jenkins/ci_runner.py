@@ -143,6 +143,8 @@ def zone0_start(cfg: dict[str, Any], term: Terminal | None) -> int:
             "MODE=release",
             "ci-run",
         ]
+        if cfg["bid"] == "x86_64/qemu_asterinas":
+            cmd.append("zone1_rootfs=$(image_dir)/virtdisk/asterinas_zone1.img")
         env = os.environ.copy()
         env["BID"] = ""
         env["CI_QEMU_SERIAL_WAIT"] = "on"
@@ -254,6 +256,9 @@ def x86_qemu_zone1_regression(cfg: dict[str, Any], term: Terminal | None) -> int
         return output
 
     checked_run("cd /root")
+    checked_run(
+        "test -b /dev/vdb && test -w /dev/vdb && ! grep -q '^/dev/vdb ' /proc/mounts"
+    )
     before_pts = term.pts_paths()
     pts = ""
     for iteration in range(1, iterations + 1):
@@ -294,6 +299,16 @@ def asterinas_zone1_regression(cfg: dict[str, Any], term: Terminal | None) -> in
     )
     if term is None:
         raise SystemExit("terminal backend is required")
+
+    rc, _ = term.run(
+        "asterinas_disk",
+        "test -b /dev/vdb && test -w /dev/vdb && ! grep -q '^/dev/vdb ' /proc/mounts",
+        timeout=30.0,
+    )
+    if rc != 0:
+        raise TerminalCommandError(
+            "Zone 1 backing disk /dev/vdb is unavailable or mounted"
+        )
 
     run_and_print_quiet(term, "cd /root", max_duration=15.0)
     previous = term.pts_paths()

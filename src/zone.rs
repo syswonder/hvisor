@@ -915,6 +915,37 @@ pub fn remove_zone(zone_id: usize) {
     }
 }
 
+/// Reset a stopped zone's virtual irqchip, release its devices and remove it
+/// from the zone list.
+///
+/// Every vCPU of `zone` must already be stopped and detached
+/// (`PerCpu::zone` cleared) before calling this.
+pub fn release_zone(zone: Arc<Zone>) {
+    let zone_id = zone.id();
+    #[cfg(any(target_arch = "riscv64", target_arch = "x86_64"))]
+    let irq_lifecycle = IrqLifecycleGuard::lock();
+    #[cfg(any(target_arch = "riscv64", target_arch = "x86_64"))]
+    zone.arch_irqchip_reset(&irq_lifecycle);
+    #[cfg(not(any(target_arch = "riscv64", target_arch = "x86_64")))]
+    zone.arch_irqchip_reset();
+
+    // Remove viommu instance related to this zone.
+    #[cfg(viommu)]
+    crate::device::iommu::viommu_remove(zone_id);
+    drop(zone);
+
+    // Reset zone_id for all devices allocated to this zone
+    let pci_list = crate::pci::pci_config::GLOBAL_PCIE_LIST.lock();
+    for (_bdf, dev) in pci_list.iter() {
+        if dev.get_zone_id() == Some(zone_id as u32) {
+            dev.set_zone_id(None);
+        }
+    }
+    drop(pci_list);
+
+    remove_zone(zone_id);
+}
+
 pub fn find_zone(zone_id: usize) -> Option<Arc<Zone>> {
     ZONE_LIST
         .read()

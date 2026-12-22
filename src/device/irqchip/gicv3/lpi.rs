@@ -23,13 +23,17 @@
 //
 // Slots are allocated and freed on the ITS command path, which holds the
 // command queue lock. The IRQ path and the flush only read the atomic entry.
+use crate::atomic_bits::bitmap_words;
 use crate::config::CONFIG_PASSTHROUGH_LPI_SLOTS;
+use crate::consts::MAX_CPU_NUM;
+use crate::cpu_data::get_cpu_data;
 use crate::device::irqchip::LPI_START;
 use alloc::vec::Vec;
 use bit_field::BitField;
 use core::sync::atomic::{AtomicU16, AtomicU64, Ordering};
 
 pub const PT_LPI_SLOTS: usize = CONFIG_PASSTHROUGH_LPI_SLOTS;
+pub const PT_LPI_WORDS: usize = bitmap_words(PT_LPI_SLOTS);
 
 /// Guest target of a mapping: zone, vINTID and vICID; the physical LPI is 8192 + slot.
 #[derive(Clone, Copy, Debug)]
@@ -218,6 +222,12 @@ impl PtLpiRegistry {
     pub fn finish_unmap(&mut self) {
         for slot in self.draining.drain(..) {
             PT_LPI_ENTRIES[slot].invalidate();
+            for cpu in 0..MAX_CPU_NUM {
+                let pending = &get_cpu_data(cpu).vcpu.arch.pending_msi_pt;
+                if pending.test(slot) {
+                    pending.clear(slot);
+                }
+            }
             self.slots[slot] = SlotState::Free;
         }
     }

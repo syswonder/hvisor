@@ -20,11 +20,13 @@ use crate::arch::cpu::hartid_to_cpuid;
 #[cfg(isa_sstc)]
 use crate::arch::csr::{write_csr, CSR_VSTIMECMP};
 use crate::arch::vcpu::IRQ_VS_SOFT;
+use crate::consts::{INVALID_ADDRESS, MAX_WAIT_TIMES};
 use crate::cpu_data::{get_cpu_data, this_cpu_data, this_zone, VcpuState};
 use crate::device::irqchip::GuestIrqSignal;
-use crate::event::{send_event, IPI_EVENT_WAKEUP};
-use crate::hypercall::HyperCall;
+use crate::event::{send_event, IPI_EVENT_SHUTDOWN, IPI_EVENT_WAKEUP};
+use crate::hypercall::{HyperCall, SGI_IPI_ID};
 use crate::memory::{addr, MemFlags, PAGE_SIZE};
+use crate::zone::{is_this_root_zone, release_zone};
 use core::sync::atomic::{AtomicU8, Ordering};
 #[cfg(not(isa_sstc))]
 use riscv::register::sie;
@@ -35,7 +37,7 @@ use sbi_spec::binary::{
     RET_ERR_ALREADY_AVAILABLE, RET_ERR_FAILED, RET_ERR_INVALID_PARAM, RET_ERR_NOT_SUPPORTED,
     RET_SUCCESS,
 };
-use sbi_spec::{base, dbcn, hsm, legacy, rfnc, spi, time};
+use sbi_spec::{base, dbcn, hsm, legacy, rfnc, spi, srst, time};
 
 // Reserved for hvisor-tool.
 pub const EID_HVISOR: usize = 0x114514;
@@ -63,7 +65,7 @@ pub(super) fn enable_pte_ad_updates() {
 }
 
 // Hvisor supported SBI extensions.
-pub const NUM_EXT: usize = 7;
+pub const NUM_EXT: usize = 8;
 pub const EXT_TABLE: [usize; NUM_EXT] = [
     base::EID_BASE,
     dbcn::EID_DBCN,
@@ -71,6 +73,7 @@ pub const EXT_TABLE: [usize; NUM_EXT] = [
     hsm::EID_HSM,
     spi::EID_SPI,
     rfnc::EID_RFNC,
+    srst::EID_SRST,
     EID_HVISOR,
 ];
 
@@ -188,6 +191,10 @@ pub fn sbi_vs_handler(current_cpu: &mut ArchCpu) {
         rfnc::EID_RFNC => {
             sbi_ret = sbi_rfence_handler(fid, current_cpu);
         }
+        // System Reset Extension (SBI Spec Chapter 10)
+        srst::EID_SRST => {
+            sbi_ret = sbi_srst_handler(fid, current_cpu);
+        }
         // Hvisor Extension (Hvisor Defined)
         EID_HVISOR => {
             sbi_ret = sbi_hvisor_handler(current_cpu);
@@ -303,6 +310,102 @@ fn sbi_dbcn_handler(fid: usize, cpu: &ArchCpu) -> SbiRet {
         }
     }
     SbiRet::success(len)
+}
+
+/// Handle the SBI System Reset Extension (SRST).
+///
+/// The root zone owns the machine, so its reset requests are forwarded to the
+/// firmware. A non-root zone can only shut down its own virtual system: the
+/// zone is torn down and the calling vCPU never returns to the guest.
+/// Zone-scoped reboot is not implemented and reports `SBI_ERR_NOT_SUPPORTED`,
+/// so a non-root guest can never reset the physical host.
+fn sbi_srst_handler(fid: usize, cpu: &ArchCpu) -> SbiRet {
+    if fid != srst::SYSTEM_RESET {
+        warn!("SBI: unsupported sbi_srst_extension fid {:#x}", fid);
+        return SbiRet::not_supported();
+    }
+    let reset_type = cpu.x[10];
+    let reset_reason = cpu.x[11];
+    if reset_type > srst::RESET_TYPE_WARM_REBOOT as usize
+        || reset_reason > srst::RESET_REASON_SYSTEM_FAILURE as usize
+    {
+        return SbiRet::invalid_param();
+    }
+    info!(
+        "SBI SRST: CPU{} requests system_reset type={} reason={}",
+        cpu.cpuid, reset_type, reset_reason
+    );
+    if !is_this_root_zone() {
+        if reset_type != srst::RESET_TYPE_SHUTDOWN as usize {
+            warn!("SBI SRST: zone-scoped reboot is not supported");
+            return SbiRet::not_supported();
+        }
+        shutdown_current_zone();
+    }
+    let ret = match (reset_type, reset_reason) {
+        (0, 0) => sbi_rt::system_reset(sbi_rt::Shutdown, sbi_rt::NoReason),
+        (0, 1) => sbi_rt::system_reset(sbi_rt::Shutdown, sbi_rt::SystemFailure),
+        (1, 0) => sbi_rt::system_reset(sbi_rt::ColdReboot, sbi_rt::NoReason),
+        (1, 1) => sbi_rt::system_reset(sbi_rt::ColdReboot, sbi_rt::SystemFailure),
+        (2, 0) => sbi_rt::system_reset(sbi_rt::WarmReboot, sbi_rt::NoReason),
+        (2, 1) => sbi_rt::system_reset(sbi_rt::WarmReboot, sbi_rt::SystemFailure),
+        _ => unreachable!(),
+    };
+    if ret.error == RET_SUCCESS {
+        // A successful system reset does not return. Reaching this point means
+        // the firmware ignored the request, so do not report success.
+        warn!("SBI SRST: firmware returned without resetting the machine");
+        SbiRet::failed()
+    } else {
+        ret
+    }
+}
+
+/// Tear down the calling non-root zone and park the calling vCPU.
+///
+/// This mirrors `hv_zone_shutdown`: every other vCPU in the zone is stopped
+/// through `IPI_EVENT_SHUTDOWN`, then the zone is detached from its CPUs
+/// before its irqchip, devices and zone entry are released. The calling vCPU
+/// parks through `idle()` and never returns to the guest.
+fn shutdown_current_zone() -> ! {
+    let zone = this_zone();
+    let zone_id = zone.id();
+    let self_cpu = this_cpu_data().id;
+    let cpus = zone.cpu_set();
+
+    for cpu_id in cpus.iter_except(self_cpu) {
+        let cpu_data = get_cpu_data(cpu_id);
+        let _lock = cpu_data.ctrl_lock.lock();
+        cpu_data.cpu_on_entry = INVALID_ADDRESS;
+        cpu_data.vcpu.clear_irq_state();
+        send_event(cpu_id, SGI_IPI_ID as _, IPI_EVENT_SHUTDOWN);
+    }
+
+    let mut count: usize = 0;
+    while cpus.iter_except(self_cpu).any(|cpu_id| {
+        let not_stopped = !get_cpu_data(cpu_id).vcpu.state.is_stopped();
+        count += 1;
+        if count > MAX_WAIT_TIMES {
+            if not_stopped {
+                error!("cpu {} cannot be shut down", cpu_id);
+                return false;
+            }
+        }
+        not_stopped
+    }) {}
+
+    for cpu_id in cpus.iter() {
+        let cpu_data = get_cpu_data(cpu_id);
+        let _lock = cpu_data.ctrl_lock.lock();
+        cpu_data.cpu_on_entry = INVALID_ADDRESS;
+        cpu_data.vcpu.clear_irq_state();
+        cpu_data.zone = None;
+    }
+
+    release_zone(zone);
+    info!("zone {} has been shutdown", zone_id);
+
+    this_cpu_data().arch_cpu.idle();
 }
 
 /// Handle SBI Base Extension calls.
