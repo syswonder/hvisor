@@ -52,14 +52,28 @@ typedef HvZoneListArgs zone_list_args_t;
 #define HVISOR_SCMI_RESET_IOCTL _IOWR(1, 33, struct hvisor_scmi_reset_args)
 #define HVISOR_SCMI_POWER_IOCTL _IOWR(1, 34, struct hvisor_scmi_power_args)
 
+#define hvisor_zone_instance HvZoneInstance
+#define hvisor_zone_ram_request HvZoneRamRequest
+
+#define HVISOR_ZONE_RESOLVE_RAM _IOWR(1, 14, struct hvisor_zone_ram_request)
+#define HVISOR_ZONE_OWNER_ACTIVE _IOW(1, 17, struct hvisor_zone_instance)
+
+#ifdef __KERNEL__
+int hvisor_zone_owner_active(const struct hvisor_zone_instance *owner);
+int hvisor_zone_resolve_ram(struct hvisor_zone_ram_request *query);
+#endif
+
 #define HVISOR_HC_INIT_VIRTIO HyperCallCode_HvVirtioInit
 #define HVISOR_HC_FINISH_REQ HyperCallCode_HvVirtioInjectIrq
 #define HVISOR_HC_START_ZONE HyperCallCode_HvZoneStart
 #define HVISOR_HC_SHUTDOWN_ZONE HyperCallCode_HvZoneShutdown
 #define HVISOR_HC_ZONE_LIST HyperCallCode_HvZoneList
 #define HVISOR_HC_CONFIG_CHECK HyperCallCode_HvConfigCheck
+#define HVISOR_HC_VIRTIO_PCI HyperCallCode_HvVirtioPCI
 #define HVISOR_HC_SET_BOOT_MODE HyperCallCode_HvZoneSetBootMode
 #define HVISOR_HC_GET_ECAM_BASE HyperCallCode_HvGetEcamBase
+#define HVISOR_HC_ZONE_RESOLVE_RAM HyperCallCode_HvZoneResolveRam
+#define HVISOR_HC_ZONE_OWNER_ACTIVE HyperCallCode_HvZoneOwnerActive
 
 #ifdef X86_64
 #define HVISOR_HC_GET_VIRTIO_IRQ HyperCallCode_HvVirtioGetIrq

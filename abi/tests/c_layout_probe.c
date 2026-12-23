@@ -99,6 +99,11 @@ int main(void) {
 
   EMIT_SIZE(HvIrqLineArgs);
   EMIT_SIZE(HvLoadImageArgs);
+  EMIT_SIZE(HvZoneInstance);
+  EMIT_OFF(HvZoneInstance, zone_generation);
+  EMIT_SIZE(HvZoneRamRequest);
+  EMIT_OFF(HvZoneRamRequest, owner);
+  EMIT_OFF(HvZoneRamRequest, pa);
   EMIT_SIZE(HvZoneListArgs);
   EMIT_OFF(HvZoneListArgs, zones);
 

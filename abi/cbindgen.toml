@@ -46,6 +46,8 @@ include = [
     "MAX_CPUS",
     "BitmapWord",
     "HyperCallCode",
+    "HvZoneInstance",
+    "HvZoneRamRequest",
     "HvConfigMemoryRegion",
     "VpciDevType",
     "HvPciDevConfig",

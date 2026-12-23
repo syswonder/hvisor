@@ -102,6 +102,8 @@ enum HyperCallCode {
   HyperCallCode_HvZoneSetBootMode = 8,
   HyperCallCode_HvGetEcamBase = 9,
   HyperCallCode_HvClearInjectIrq = 11,
+  HyperCallCode_HvZoneResolveRam = 12,
+  HyperCallCode_HvZoneOwnerActive = 13,
   HyperCallCode_HvVirtioGetIrq = 86,
 };
 typedef uint64_t HyperCallCode;
@@ -115,6 +117,24 @@ enum VpciDevType {
 typedef uint32_t VpciDevType;
 
 typedef uint32_t BitmapWord;
+
+/**
+ * Identifies a specific instance of a zone across shutdown and restart.
+ */
+typedef struct HvZoneInstance {
+  uint32_t zone_id;
+  uint32_t zone_generation;
+} HvZoneInstance;
+
+/**
+ * Argument for resolving a guest RAM range through `HvZoneResolveRam`.
+ */
+typedef struct HvZoneRamRequest {
+  uint64_t ipa;
+  uint64_t len;
+  struct HvZoneInstance owner;
+  uint64_t pa;
+} HvZoneRamRequest;
 
 typedef struct HvConfigMemoryRegion {
   uint32_t mem_type;

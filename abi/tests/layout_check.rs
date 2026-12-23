@@ -284,6 +284,17 @@ fn rust_and_c_layouts_match() {
         ("size:HvIvcUserInfo", size_of::<HvIvcUserInfo>()),
         ("size:HvIrqLineArgs", size_of::<HvIrqLineArgs>()),
         ("size:HvLoadImageArgs", size_of::<HvLoadImageArgs>()),
+        ("size:HvZoneInstance", size_of::<HvZoneInstance>()),
+        (
+            "off:HvZoneInstance.zone_generation",
+            offset_of!(HvZoneInstance, zone_generation),
+        ),
+        ("size:HvZoneRamRequest", size_of::<HvZoneRamRequest>()),
+        (
+            "off:HvZoneRamRequest.owner",
+            offset_of!(HvZoneRamRequest, owner),
+        ),
+        ("off:HvZoneRamRequest.pa", offset_of!(HvZoneRamRequest, pa)),
         ("size:HvZoneListArgs", size_of::<HvZoneListArgs>()),
         (
             "off:HvZoneListArgs.zones",

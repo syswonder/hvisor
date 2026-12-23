@@ -29,6 +29,8 @@ pub enum HyperCallCode {
     HvZoneSetBootMode = 8,
     HvGetEcamBase = 9,
     HvClearInjectIrq = 11,
+    HvZoneResolveRam = 12,
+    HvZoneOwnerActive = 13,
     HvVirtioGetIrq = 86,
 }
 
@@ -48,8 +50,28 @@ impl TryFrom<u64> for HyperCallCode {
             8 => Ok(Self::HvZoneSetBootMode),
             9 => Ok(Self::HvGetEcamBase),
             11 => Ok(Self::HvClearInjectIrq),
+            12 => Ok(Self::HvZoneResolveRam),
+            13 => Ok(Self::HvZoneOwnerActive),
             86 => Ok(Self::HvVirtioGetIrq),
             other => Err(other),
         }
     }
+}
+
+/// Identifies a specific instance of a zone across shutdown and restart.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct HvZoneInstance {
+    pub zone_id: u32,
+    pub zone_generation: u32,
+}
+
+/// Argument for resolving a guest RAM range through `HvZoneResolveRam`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct HvZoneRamRequest {
+    pub ipa: u64,
+    pub len: u64,
+    pub owner: HvZoneInstance,
+    pub pa: u64,
 }

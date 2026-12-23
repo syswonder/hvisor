@@ -20,10 +20,10 @@ use crate::arch::cpu::hartid_to_cpuid;
 #[cfg(isa_sstc)]
 use crate::arch::csr::{write_csr, CSR_VSTIMECMP};
 use crate::arch::vcpu::IRQ_VS_SOFT;
-use crate::consts::{INVALID_ADDRESS, MAX_WAIT_TIMES};
-use crate::cpu_data::{get_cpu_data, this_cpu_data, this_zone, VcpuState};
+use crate::consts::INVALID_ADDRESS;
+use crate::cpu_data::{get_cpu_data, this_cpu_data, this_zone, wait_for_cpu_stop, VcpuState};
 use crate::device::irqchip::GuestIrqSignal;
-use crate::event::{send_event, IPI_EVENT_SHUTDOWN, IPI_EVENT_WAKEUP};
+use crate::event::{clear_events, send_event, IPI_EVENT_SHUTDOWN, IPI_EVENT_WAKEUP};
 use crate::hypercall::{HyperCall, SGI_IPI_ID};
 use crate::memory::{addr, MemFlags, PAGE_SIZE};
 use crate::zone::{is_this_root_zone, release_zone};
@@ -340,7 +340,7 @@ fn sbi_srst_handler(fid: usize, cpu: &ArchCpu) -> SbiRet {
             warn!("SBI SRST: zone-scoped reboot is not supported");
             return SbiRet::not_supported();
         }
-        shutdown_current_zone();
+        return shutdown_current_zone();
     }
     let ret = match (reset_type, reset_reason) {
         (0, 0) => sbi_rt::system_reset(sbi_rt::Shutdown, sbi_rt::NoReason),
@@ -361,51 +361,47 @@ fn sbi_srst_handler(fid: usize, cpu: &ArchCpu) -> SbiRet {
     }
 }
 
-/// Tear down the calling non-root zone and park the calling vCPU.
-///
-/// This mirrors `hv_zone_shutdown`: every other vCPU in the zone is stopped
-/// through `IPI_EVENT_SHUTDOWN`, then the zone is detached from its CPUs
-/// before its irqchip, devices and zone entry are released. The calling vCPU
-/// parks through `idle()` and never returns to the guest.
-fn shutdown_current_zone() -> ! {
+/// Stop the calling non-root zone and park its vCPUs.
+fn shutdown_current_zone() -> SbiRet {
     let zone = this_zone();
-    let zone_id = zone.id();
+    if !zone.begin_stop() {
+        // The teardown owner can finish once this vCPU has parked.
+        drop(zone);
+        this_cpu_data().arch_cpu.idle();
+    }
+
     let self_cpu = this_cpu_data().id;
     let cpus = zone.cpu_set();
+    for cpu_id in cpus.iter_except(self_cpu) {
+        let cpu = get_cpu_data(cpu_id);
+        let _lock = cpu.ctrl_lock.lock();
+        cpu.cpu_on_entry = INVALID_ADDRESS;
+        if !cpu.vcpu.state.is_stopped() {
+            send_event(cpu_id, SGI_IPI_ID as _, IPI_EVENT_SHUTDOWN);
+        }
+    }
 
     for cpu_id in cpus.iter_except(self_cpu) {
-        let cpu_data = get_cpu_data(cpu_id);
-        let _lock = cpu_data.ctrl_lock.lock();
-        cpu_data.cpu_on_entry = INVALID_ADDRESS;
-        cpu_data.vcpu.clear_irq_state();
-        send_event(cpu_id, SGI_IPI_ID as _, IPI_EVENT_SHUTDOWN);
-    }
-
-    let mut count: usize = 0;
-    while cpus.iter_except(self_cpu).any(|cpu_id| {
-        let not_stopped = !get_cpu_data(cpu_id).vcpu.state.is_stopped();
-        count += 1;
-        if count > MAX_WAIT_TIMES {
-            if not_stopped {
-                error!("cpu {} cannot be shut down", cpu_id);
-                return false;
-            }
+        if !wait_for_cpu_stop(cpu_id) {
+            zone.set_err();
+            zone.cancel_stop();
+            return SbiRet::failed();
         }
-        not_stopped
-    }) {}
-
-    for cpu_id in cpus.iter() {
-        let cpu_data = get_cpu_data(cpu_id);
-        let _lock = cpu_data.ctrl_lock.lock();
-        cpu_data.cpu_on_entry = INVALID_ADDRESS;
-        cpu_data.vcpu.clear_irq_state();
-        cpu_data.zone = None;
     }
 
-    release_zone(zone);
-    info!("zone {} has been shutdown", zone_id);
-
-    this_cpu_data().arch_cpu.idle();
+    this_cpu_data().arch_cpu.idle_with(|| {
+        for cpu_id in cpus.iter() {
+            let cpu = get_cpu_data(cpu_id);
+            let _lock = cpu.ctrl_lock.lock();
+            clear_events(cpu_id);
+            cpu.cpu_on_entry = INVALID_ADDRESS;
+            cpu.vcpu.clear_irq_state();
+            cpu.zone = None;
+        }
+        let zone_id = zone.id();
+        release_zone(zone);
+        info!("zone {} has been shutdown", zone_id);
+    });
 }
 
 /// Handle SBI Base Extension calls.
@@ -556,7 +552,7 @@ pub fn sbi_hsm_start_handler(current_cpu: &mut ArchCpu) -> SbiRet {
         );
         let target_cpu = get_cpu_data(cpuid);
         let _lock = target_cpu.ctrl_lock.lock();
-        if !target_cpu.vcpu.state.is_stopped() {
+        if this_zone().is_stopping() || !target_cpu.vcpu.state.is_stopped() {
             sbi_ret.error = RET_ERR_FAILED;
         } else {
             target_cpu.cpu_on_entry = start_addr;

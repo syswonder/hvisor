@@ -42,6 +42,7 @@
 #include "virtio_blk.h"
 #include "virtio_console.h"
 #include "virtio_net.h"
+#include "virtio_pci_userspace.h"
 #ifdef ENABLE_VIRTIO_GPU
 #include "virtio_gpu.h"
 #endif
@@ -1064,6 +1065,7 @@ int virtio_cleanup_zone(uint32_t zone_id) {
 void virtio_close() {
     log_warn("virtio devices will be closed");
     stop_virtio_control_server();
+    virtio_pci_userspace_backend_shutdown();
     virtio_destroy_all_devices();
     destroy_event_monitor();
     if (ko_fd >= 0) {
@@ -1369,6 +1371,13 @@ int virtio_init() {
     if (initialize_event_monitor() < 0) {
         munmap((void *)virtio_bridge, MMAP_SIZE);
         goto close_fds;
+    }
+    err = virtio_pci_userspace_backend_init();
+    if (err) {
+        log_error("failed to start VirtIO PCI userspace backend: %s",
+                  strerror(-err));
+        virtio_close();
+        return -1;
     }
     log_info("hvisor init okay!");
     return 0;

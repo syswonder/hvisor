@@ -17,21 +17,24 @@
 #![allow(unreachable_patterns)]
 
 use crate::config::{HvZoneBootMode, HvZoneConfig};
-use crate::consts::{INVALID_ADDRESS, MAX_WAIT_TIMES, PAGE_SIZE};
-use crate::cpu_data::{get_cpu_data, PerCpu, VcpuState};
+use crate::consts::{INVALID_ADDRESS, PAGE_SIZE};
+use crate::cpu_data::{get_cpu_data, wait_for_cpu_stop, PerCpu, VcpuState};
 use crate::device::virtio_trampoline::{
     VirtioPCIHypercallOp, VIRTIO_BRIDGE, VIRTIO_PCI_BRIDGE, VIRTIO_PCI_HYPERCALL_VERSION,
 };
 use crate::error::HvResult;
 use crate::zone::{
     add_zone, all_zones_info, clear_zone_boot_mode, find_zone, is_this_root_zone, release_zone,
-    set_zone_boot_mode, zone_create, ZoneInfo,
+    resolve_guest_ram, set_zone_boot_mode, zone_create, zone_instance_active, ZoneInfo,
 };
 #[cfg(any(target_arch = "riscv64", target_arch = "x86_64"))]
 use crate::zone::{IrqLifecycleGuard, IrqPostGuard};
 
-use crate::event::{send_event, IPI_EVENT_SHUTDOWN, IPI_EVENT_VIRTIO_PCI_DONE, IPI_EVENT_WAKEUP};
+use crate::event::{
+    clear_events, send_event, IPI_EVENT_SHUTDOWN, IPI_EVENT_VIRTIO_PCI_DONE, IPI_EVENT_WAKEUP,
+};
 use core::convert::TryFrom;
+use hvisor_abi::HvZoneRamRequest;
 pub use hvisor_abi::HyperCallCode;
 #[cfg(target_arch = "loongarch64")]
 pub const SGI_IPI_ID: u64 = crate::arch::ipi::HVISOR_EVENT_DOORBELL as u64;
@@ -79,6 +82,8 @@ impl<'a> HyperCall<'a> {
                 HyperCallCode::HvVirtioPCI => self.hv_virtio_pci(arg0, arg1),
                 HyperCallCode::HvZoneSetBootMode => self.hv_zone_set_boot_mode(arg0, arg1),
                 HyperCallCode::HvGetEcamBase => self.hv_get_ecam_base(arg0 as *mut u64),
+                HyperCallCode::HvZoneResolveRam => self.hv_zone_resolve_ram(arg0),
+                HyperCallCode::HvZoneOwnerActive => self.hv_zone_owner_active(arg0, arg1),
                 _ => {
                     warn!("hypercall id={} unsupported!", code as u64);
                     Ok(0)
@@ -355,42 +360,38 @@ impl<'a> HyperCall<'a> {
                 )
             }
         };
-        #[cfg(target_arch = "x86_64")]
-        crate::device::irqchip::pic::ioapic::ioapic_begin_shutdown(zone_id as usize);
-        let zone_w = zone.write();
-
-        zone_w.cpu_set().iter().for_each(|cpu_id| {
-            let _lock = get_cpu_data(cpu_id).ctrl_lock.lock();
-            get_cpu_data(cpu_id).cpu_on_entry = INVALID_ADDRESS;
+        if !zone.begin_stop() {
+            return hv_result_err!(EBUSY, "Zone shutdown already in progress");
+        }
+        let cpus = zone.cpu_set();
+        for cpu_id in cpus.iter() {
+            let cpu = get_cpu_data(cpu_id);
+            let _lock = cpu.ctrl_lock.lock();
+            cpu.cpu_on_entry = INVALID_ADDRESS;
             #[cfg(target_arch = "loongarch64")]
-            get_cpu_data(cpu_id).vcpu.clear_irq_state();
-            send_event(cpu_id, SGI_IPI_ID as _, IPI_EVENT_SHUTDOWN);
-        });
-
-        let mut count: usize = 0;
-
-        // wait all zone's cpus shutdown (Stopped only: includes Blocked / Ready / Running)
-        while zone_w.cpu_set().iter().any(|cpu_id| {
-            let not_stopped = !get_cpu_data(cpu_id).vcpu.state.is_stopped();
-            count += 1;
-            if count > MAX_WAIT_TIMES {
-                if not_stopped {
-                    error!("cpu {} cannot be shut down", cpu_id);
-                    return false;
-                }
+            cpu.vcpu.clear_irq_state();
+            if !cpu.vcpu.state.is_stopped() {
+                send_event(cpu_id, SGI_IPI_ID as _, IPI_EVENT_SHUTDOWN);
             }
-            not_stopped
-        }) {}
+        }
 
-        zone_w.cpu_set().iter().for_each(|cpu_id| {
-            let _lock = get_cpu_data(cpu_id).ctrl_lock.lock();
-            get_cpu_data(cpu_id).vcpu.clear_irq_state();
+        for cpu_id in cpus.iter() {
+            if !wait_for_cpu_stop(cpu_id) {
+                zone.set_err();
+                zone.cancel_stop();
+                return hv_result_err!(EBUSY, "Timed out waiting for a vCPU to stop");
+            }
+        }
+
+        for cpu_id in cpus.iter() {
+            let cpu = get_cpu_data(cpu_id);
+            let _lock = cpu.ctrl_lock.lock();
+            clear_events(cpu_id);
+            cpu.vcpu.clear_irq_state();
             #[cfg(target_arch = "x86_64")]
             crate::device::irqchip::pic::clear_vectors(cpu_id);
-            get_cpu_data(cpu_id).zone = None;
-        });
-
-        drop(zone_w);
+            cpu.zone = None;
+        }
         release_zone(zone);
         info!("zone {} has been shutdown", zone_id);
         HyperCallResult::Ok(0)
@@ -425,9 +426,39 @@ impl<'a> HyperCall<'a> {
         HyperCallResult::Ok(core::cmp::min(cnt as _, zones_info.len()))
     }
 
+    fn hv_zone_owner_active(&mut self, zone_id: u64, generation: u64) -> HyperCallResult {
+        if !is_this_root_zone() {
+            return hv_result_err!(EPERM, "Only the root zone can query zone ownership");
+        }
+        let generation = u32::try_from(generation).map_err(|_| hv_err!(EINVAL))?;
+        Ok(zone_instance_active(zone_id as usize, generation) as usize)
+    }
+
+    fn hv_zone_resolve_ram(&mut self, request: u64) -> HyperCallResult {
+        if !is_this_root_zone() {
+            return hv_result_err!(EPERM, "Only the root zone can resolve zone RAM");
+        }
+
+        // The root driver supplies an aligned, physically contiguous request.
+        let pa = self.hv_get_real_pa(request) as usize;
+        let ptr = crate::memory::addr::phys_to_virt(pa) as *mut HvZoneRamRequest;
+        let mut req = unsafe { ptr.read_volatile() };
+        req.pa = resolve_guest_ram(
+            req.owner.zone_id as usize,
+            req.owner.zone_generation,
+            req.ipa,
+            req.len,
+        )
+        .ok_or_else(|| hv_err!(EFAULT, "DMA range is outside the owning zone's RAM"))?;
+        unsafe { ptr.write_volatile(req) };
+        Ok(0)
+    }
+
     fn hv_virtio_pci(&mut self, arg0: u64, arg1: u64) -> HyperCallResult {
         const VIRTIO_PCI_INIT: u64 = 0;
         const VIRTIO_PCI_DOORBELL: u64 = 1;
+        const VIRTIO_PCI_DEINIT: u64 = 2;
+        const VIRTIO_PCI_GET_VERSION: u64 = 3;
 
         if !is_this_root_zone() {
             return hv_result_err!(
@@ -441,21 +472,30 @@ impl<'a> HyperCall<'a> {
                 let shared_pci_region_addr_pa = self.hv_get_real_pa(arg1) as usize;
                 assert!(shared_pci_region_addr_pa % PAGE_SIZE == 0);
                 let mut bridge = VIRTIO_PCI_BRIDGE.lock();
-                bridge.init(shared_pci_region_addr_pa);
-                let info = bridge.hypercall_info();
-                if info.version != VIRTIO_PCI_HYPERCALL_VERSION {
+                let version = unsafe { (shared_pci_region_addr_pa as *const u16).read_volatile() };
+                if version != VIRTIO_PCI_HYPERCALL_VERSION {
                     return hv_result_err!(
                         EINVAL,
                         format!(
                             "Virtio PCI hypercall version mismatch: expect {}, got {}",
-                            VIRTIO_PCI_HYPERCALL_VERSION, info.version
+                            VIRTIO_PCI_HYPERCALL_VERSION, version
                         )
                     );
                 }
+                bridge.init(shared_pci_region_addr_pa);
                 HyperCallResult::Ok(0)
             }
+            VIRTIO_PCI_DEINIT => {
+                let addr = self.hv_get_real_pa(arg1) as usize;
+                VIRTIO_PCI_BRIDGE.lock().deinit(addr)?;
+                HyperCallResult::Ok(0)
+            }
+            VIRTIO_PCI_GET_VERSION => Ok(VIRTIO_PCI_HYPERCALL_VERSION as usize),
             VIRTIO_PCI_DOORBELL => {
-                let bridge = VIRTIO_PCI_BRIDGE.lock();
+                let mut bridge = VIRTIO_PCI_BRIDGE.lock();
+                if !bridge.is_initialized() {
+                    return hv_result_err!(ENODEV, "VirtIO PCI bridge is not initialized");
+                }
                 let info = bridge.hypercall_info();
                 if info.version != VIRTIO_PCI_HYPERCALL_VERSION {
                     return hv_result_err!(
@@ -479,11 +519,9 @@ impl<'a> HyperCall<'a> {
                         HyperCallResult::Ok(0)
                     }
                     VirtioPCIHypercallOp::DataReqComplete => {
-                        send_event(
-                            info.target_cpu as usize,
-                            SGI_IPI_ID as usize,
-                            IPI_EVENT_VIRTIO_PCI_DONE,
-                        );
+                        if let Some(cpu) = bridge.complete_data_req(info.request_id) {
+                            send_event(cpu, SGI_IPI_ID as usize, IPI_EVENT_VIRTIO_PCI_DONE);
+                        }
                         HyperCallResult::Ok(0)
                     }
                     VirtioPCIHypercallOp::Reset => {
