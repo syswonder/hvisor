@@ -51,12 +51,12 @@ typedef struct virtio_config {
     VirtioZoneConfig zones[MAX_ZONES];
 } VirtioConfig;
 
-extern volatile struct virtio_bridge *virtio_bridge;
+extern volatile HvVirtioBridge *virtio_bridge;
 extern int ko_fd;
 extern VirtIODevice *vdevs[MAX_DEVS];
 extern int vdevs_num;
 extern pthread_mutex_t VDEV_MUTEX;
-extern pthread_mutex_t ZONE_MEM_MUTEX;
+extern pthread_rwlock_t ZONE_MEM_LOCK;
 extern struct zone_mem zone_mem[MAX_ZONES];
 
 const struct virtio_device_ops *virtio_lookup_ops(VirtioDeviceType type);

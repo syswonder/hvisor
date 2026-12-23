@@ -20,6 +20,7 @@ pub mod gicd;
 pub mod gich;
 pub mod gicr;
 pub mod gits;
+pub mod lpi;
 pub mod lr;
 pub mod msix_backend;
 pub mod pending;
@@ -116,12 +117,12 @@ pub fn primary_init_early() {
         GicConfig::Gicv3(ref gicv3_config) => {
             info!("GICv3 detected");
             GIC.call_once(|| Gic {
-                gicd_base: gicv3_config.gicd_base,
-                gicr_base: gicv3_config.gicr_base,
-                gicd_size: gicv3_config.gicd_size,
-                gicr_size: gicv3_config.gicr_size,
-                gits_base: gicv3_config.gits_base,
-                gits_size: gicv3_config.gits_size,
+                gicd_base: gicv3_config.gicd_base as usize,
+                gicr_base: gicv3_config.gicr_base as usize,
+                gicd_size: gicv3_config.gicd_size as usize,
+                gicr_size: gicv3_config.gicr_size as usize,
+                gits_base: gicv3_config.gits_base as usize,
+                gits_size: gicv3_config.gits_size as usize,
             });
             info!(
                 "GIC Distributor base: {:#x}, size: {:#x}",
@@ -184,7 +185,7 @@ pub fn gicc_init() {
     info!("gicc init done, sdei_ver = {}", sdei_ver);
 }
 
-fn gicv3_clear_pending_irqs() {
+pub(super) fn gicv3_clear_pending_irqs() {
     let vtr = read_sysreg!(ich_vtr_el2) as usize;
     for i in 0..list_regs_num() {
         write_lr(i, 0) //clear lr

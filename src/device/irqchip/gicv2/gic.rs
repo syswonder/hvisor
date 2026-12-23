@@ -35,7 +35,7 @@ pub fn gicv2_handle_irq() {
             deactivate_irq(irq_id);
         } else {
             deactivate_irq(irq_id);
-            inject_irq(irq_id, false);
+            inject_irq(irq_id, true);
         }
     }
 }

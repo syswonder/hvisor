@@ -480,33 +480,28 @@ fn psci_emulate_system_off() -> u64 {
 
     for sibling in cpus.iter_except(cpu_id) {
         if !wait_for_cpu_stop(sibling) {
+            zone.set_err();
             zone.cancel_stop();
             return i64::from(Error::InternalFailure) as u64;
         }
     }
 
-    #[cfg(irq_gicv3)]
-    zone.arch_irqchip_reset();
-    zone.release_devices();
-
-    for sibling in cpus.iter_except(cpu_id) {
-        let target = get_cpu_data(sibling);
-        let _lock = target.ctrl_lock.lock();
-        clear_events(sibling);
-        target.vcpu.clear_irq_state();
-        target.zone = None;
-    }
-
-    let zone_id = zone.id();
-    drop(zone);
     this_cpu_data().arch_cpu.idle_with(|| {
-        let cpu = this_cpu_data();
-        let lock = cpu.ctrl_lock.lock();
-        clear_events(cpu.id);
-        cpu.cpu_on_entry = INVALID_ADDRESS;
-        cpu.vcpu.clear_irq_state();
-        cpu.zone = None;
-        drop(lock);
+        #[cfg(irq_gicv3)]
+        zone.arch_irqchip_reset();
+        zone.release_devices();
+
+        for cpu_id in cpus.iter() {
+            let cpu = get_cpu_data(cpu_id);
+            let _lock = cpu.ctrl_lock.lock();
+            clear_events(cpu_id);
+            cpu.cpu_on_entry = INVALID_ADDRESS;
+            cpu.vcpu.clear_irq_state();
+            cpu.zone = None;
+        }
+
+        let zone_id = zone.id();
+        drop(zone);
         // Publish the removal once the calling vCPU is also parked.
         remove_zone(zone_id);
     });

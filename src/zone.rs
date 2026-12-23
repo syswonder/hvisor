@@ -974,22 +974,34 @@ pub fn remove_zone(zone_id: usize) {
     }
 }
 
+/// Reset a stopped zone's virtual irqchip, release its devices and remove it
+/// from the zone list.
+///
+/// Every vCPU of `zone` must already be stopped and detached
+/// (`PerCpu::zone` cleared) before calling this.
+pub fn release_zone(zone: Arc<Zone>) {
+    let zone_id = zone.id();
+    #[cfg(any(target_arch = "riscv64", target_arch = "x86_64"))]
+    let irq_lifecycle = IrqLifecycleGuard::lock();
+    #[cfg(target_arch = "x86_64")]
+    crate::device::irqchip::pic::ioapic::ioapic_begin_shutdown(zone_id);
+    #[cfg(any(target_arch = "riscv64", target_arch = "x86_64"))]
+    zone.arch_irqchip_reset(&irq_lifecycle);
+    #[cfg(not(any(target_arch = "riscv64", target_arch = "x86_64")))]
+    zone.arch_irqchip_reset();
+
+    zone.release_devices();
+    drop(zone);
+
+    remove_zone(zone_id);
+}
+
 pub fn find_zone(zone_id: usize) -> Option<Arc<Zone>> {
     ZONE_LIST
         .read()
         .iter()
         .find(|zone| zone.id() == zone_id)
         .cloned()
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct ZoneRamRequest {
-    pub ipa: u64,
-    pub len: u64,
-    pub zone_id: u32,
-    pub zone_generation: u32,
-    pub pa: u64,
 }
 
 /// An instance retains its backend resources until teardown removes it.
@@ -1065,8 +1077,8 @@ pub fn zone_create(config: &HvZoneConfig) -> HvResult<Arc<Zone>> {
     zone.mmio_init(&config.arch_config);
 
     let mut cpu_num = 0;
-    for (guest_cpu, cpu_id) in config.cpus().iter().enumerate() {
-        if let Some(existing_zone) = get_cpu_data(*cpu_id as _).zone.clone() {
+    for (guest_cpu, cpu_id) in config.cpu_ids().enumerate() {
+        if let Some(existing_zone) = get_cpu_data(cpu_id as _).zone.clone() {
             return hv_result_err!(
                 EBUSY,
                 format!(
@@ -1076,7 +1088,7 @@ pub fn zone_create(config: &HvZoneConfig) -> HvResult<Arc<Zone>> {
                 )
             );
         }
-        let cpu_id = *cpu_id as usize;
+        let cpu_id = cpu_id as usize;
         let mut zone_inner = zone.write();
         zone_inner.cpu_set_mut().set_bit(cpu_id);
         // The config lists physical CPUs, while guests use dense CPU ids from
@@ -1206,14 +1218,7 @@ pub fn zone_create(config: &HvZoneConfig) -> HvResult<Arc<Zone>> {
     Ok(new_zone_pointer)
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, Debug)]
-pub struct ZoneInfo {
-    zone_id: u32,
-    cpus: u64,
-    name: [u8; CONFIG_NAME_MAXLEN],
-    is_err: u8,
-}
+pub use hvisor_abi::ZoneInfo;
 // Be careful about dead lock for zone.write()
 pub fn zone_error() {
     if is_this_root_zone() {

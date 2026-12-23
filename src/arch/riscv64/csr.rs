@@ -71,6 +71,8 @@ pub const SSTATUS_VS_DIRTY: usize = 0b11 << SSTATUS_VS_SHIFT;
 pub const HENVCFG_STCE: usize = 1 << 63;
 // HENVCFG.PBMTE: enable page-based memory types from Svpbmt in VS-mode.
 pub const HENVCFG_PBMTE: usize = 1 << 62;
+// HENVCFG.ADUE: enable hardware A/D bit updates in VS-stage page tables.
+pub const HENVCFG_ADUE: usize = 1 << 61;
 // HENVCFG controls for cache-block operations advertised to VS-mode.
 // Zicbom uses CBIE[5:4]=01 for CBO.INVAL (performed as a flush) and CBCFE for
 // CBO.CLEAN/CBO.FLUSH. Zicboz uses CBZE for CBO.ZERO. Zicbop prefetch hints

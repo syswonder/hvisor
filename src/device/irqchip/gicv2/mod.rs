@@ -20,10 +20,12 @@ use crate::device::irqchip::gicv2::gicd::gicd_init;
 use crate::device::irqchip::gicv2::gicd::GICD;
 use crate::device::irqchip::gicv2::gich::gich_init;
 use crate::device::irqchip::gicv2::gicv::gicv_init;
-use crate::device::irqchip::gicv2::pending::MAX_CPU_NUM;
 use crate::platform::ROOT_ARCH_ZONE_CONFIG;
 use crate::zone::Zone;
 use spin::Once;
+
+// gicv2 support max 8 cpus
+pub(crate) const MAX_CPU_NUM: usize = 8;
 
 // GIC Distributor Definition.
 pub mod gicd;
@@ -39,9 +41,6 @@ pub mod gic;
 
 // GIC List register management.
 pub mod lr;
-
-// Virtual IRQs waiting for a free List register.
-pub mod pending;
 
 // GIC Hypervisor Interface Definition.
 pub mod gich;
@@ -69,23 +68,25 @@ pub fn primary_init_early() {
         }
         GicConfig::Gicv2(ref gicv2_config) => {
             info!("GICv2 detected");
-            GICV2.call_once(|| {
-                Gicv2 {
-                    gicd_base: gicv2_config.gicd_base,
-                    /*
-                     * Some boards have the GIC CPU interface registers alias, which will overlap DIR register, so we need to add an offset to
-                     * find the last gic cpu alias region.
-                     * ref: https://github.com/Xilinx/qemu-devicetrees/commit/09d4c3200538dc90082fbda9289e2af9794b9a28
-                     */
-                    gicc_base: gicv2_config.gicc_base + gicv2_config.gicc_offset,
-                    gich_base: gicv2_config.gich_base,
-                    gicv_base: gicv2_config.gicv_base,
-                }
+            let gicd_base = gicv2_config.gicd_base as usize;
+            /*
+             * Some boards have the GIC CPU interface registers alias, which will overlap DIR register, so we need to add an offset to
+             * find the last gic cpu alias region.
+             * ref: https://github.com/Xilinx/qemu-devicetrees/commit/09d4c3200538dc90082fbda9289e2af9794b9a28
+             */
+            let gicc_base = (gicv2_config.gicc_base + gicv2_config.gicc_offset) as usize;
+            let gich_base = gicv2_config.gich_base as usize;
+            let gicv_base = gicv2_config.gicv_base as usize;
+            GICV2.call_once(|| Gicv2 {
+                gicd_base,
+                gicc_base,
+                gich_base,
+                gicv_base,
             });
-            gicd_init(gicv2_config.gicd_base);
-            gicc_init(gicv2_config.gicc_base + gicv2_config.gicc_offset);
-            gich_init(gicv2_config.gich_base);
-            gicv_init(gicv2_config.gicv_base);
+            gicd_init(gicd_base);
+            gicc_init(gicc_base);
+            gich_init(gich_base);
+            gicv_init(gicv_base);
             info!(
                 "GIC Distributor base: {:#x}, size: {:#x}",
                 GICV2.get().unwrap().gicd_base,
@@ -109,7 +110,6 @@ pub fn primary_init_early() {
             );
         }
     };
-    pending::PENDING_VIRQS.call_once(|| pending::PendingIrqs::new(MAX_CPU_NUM));
 }
 
 pub fn percpu_init() {

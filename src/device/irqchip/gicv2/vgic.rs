@@ -32,8 +32,8 @@ use crate::device::irqchip::gicv2::lr::{
     clear_guest_sgi_pending, clear_guest_sgi_pending_sources, read_pending_sgi_lr_summary,
     MAINTENANCE_INTERRUPT,
 };
-use crate::device::irqchip::gicv2::pending::MAX_CPU_NUM;
 use crate::device::irqchip::gicv2::GICV2;
+use crate::device::irqchip::gicv2::MAX_CPU_NUM;
 use crate::device::irqchip::{is_sgi, GuestIrqSignal, PendingR0, SGIS_NUM, SPI_RANGE};
 use crate::error::HvResult;
 use crate::memory::{mmio_perform_access, MMIOAccess, MemFlags, MemoryRegion};
@@ -58,8 +58,8 @@ impl Zone {
                 }
                 info!("Initializing GICv2 MMIO regions for zone {}", zone_id);
                 inner.mmio_region_register(
-                    gicv2_config.gicd_base,
-                    gicv2_config.gicd_size,
+                    gicv2_config.gicd_base as usize,
+                    gicv2_config.gicd_size as usize,
                     vgicv2_dist_handler,
                     0,
                 );
@@ -94,9 +94,9 @@ impl Zone {
                 inner
                     .gpm_mut()
                     .insert(MemoryRegion::new_with_offset_mapper(
-                        gicv2_config.gicc_base,
-                        gicv2_config.gicv_base,
-                        gicv2_config.gicc_size,
+                        gicv2_config.gicc_base as usize,
+                        gicv2_config.gicv_base as usize,
+                        gicv2_config.gicc_size as usize,
                         MemFlags::READ | MemFlags::WRITE,
                     ))
                     .unwrap();

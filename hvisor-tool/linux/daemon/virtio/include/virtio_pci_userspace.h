@@ -38,7 +38,8 @@ typedef struct {
 
 uint32_t userspace_pci_le32_to_cpu(uint32_t value);
 uint64_t userspace_pci_le64_to_cpu(uint64_t value);
-/* Hold ZONE_MEM_MUTEX until the returned mapping is no longer in use. */
+/* Hold a read lock on ZONE_MEM_LOCK until the returned mapping is no longer in
+ * use. */
 int userspace_pci_translate_addr(const struct hvisor_zone_instance *owner,
                                  __u64 ipa, size_t len, void **mapped_ptr);
 

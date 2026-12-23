@@ -24,9 +24,8 @@ use crate::device::virtio_trampoline::{
 };
 use crate::error::HvResult;
 use crate::zone::{
-    add_zone, all_zones_info, clear_zone_boot_mode, find_zone, is_this_root_zone, remove_zone,
+    add_zone, all_zones_info, clear_zone_boot_mode, find_zone, is_this_root_zone, release_zone,
     resolve_guest_ram, set_zone_boot_mode, zone_create, zone_instance_active, ZoneInfo,
-    ZoneRamRequest,
 };
 #[cfg(any(target_arch = "riscv64", target_arch = "x86_64"))]
 use crate::zone::{IrqLifecycleGuard, IrqPostGuard};
@@ -35,28 +34,8 @@ use crate::event::{
     clear_events, send_event, IPI_EVENT_SHUTDOWN, IPI_EVENT_VIRTIO_PCI_DONE, IPI_EVENT_WAKEUP,
 };
 use core::convert::TryFrom;
-use numeric_enum_macro::numeric_enum;
-
-numeric_enum! {
-    #[repr(u64)]
-    #[derive(Debug, Eq, PartialEq, Copy, Clone)]
-    pub enum HyperCallCode {
-        HvVirtioInit = 0,
-        HvVirtioInjectIrq = 1,
-        HvVirtioGetIrq = 86,
-        HvZoneStart = 2,
-        HvZoneShutdown = 3,
-        HvZoneList = 4,
-        HvClearInjectIrq = 11,
-        HvIvcInfo = 5,
-        HvConfigCheck = 6,
-        HvVirtioPCI = 7,
-        HvZoneSetBootMode = 8,
-        HvGetEcamBase = 9,
-        HvZoneResolveRam = 12,
-        HvZoneOwnerActive = 13,
-    }
-}
+use hvisor_abi::HvZoneRamRequest;
+pub use hvisor_abi::HyperCallCode;
 #[cfg(target_arch = "loongarch64")]
 pub const SGI_IPI_ID: u64 = crate::arch::ipi::HVISOR_EVENT_DOORBELL as u64;
 #[cfg(not(target_arch = "loongarch64"))]
@@ -398,20 +377,11 @@ impl<'a> HyperCall<'a> {
 
         for cpu_id in cpus.iter() {
             if !wait_for_cpu_stop(cpu_id) {
+                zone.set_err();
                 zone.cancel_stop();
                 return hv_result_err!(EBUSY, "Timed out waiting for a vCPU to stop");
             }
         }
-
-        #[cfg(any(target_arch = "riscv64", target_arch = "x86_64"))]
-        let irq_lifecycle = IrqLifecycleGuard::lock();
-        #[cfg(target_arch = "x86_64")]
-        crate::device::irqchip::pic::ioapic::ioapic_begin_shutdown(zone_id as usize);
-        #[cfg(any(target_arch = "riscv64", target_arch = "x86_64"))]
-        zone.arch_irqchip_reset(&irq_lifecycle);
-        #[cfg(not(any(target_arch = "riscv64", target_arch = "x86_64")))]
-        zone.arch_irqchip_reset();
-        zone.release_devices();
 
         for cpu_id in cpus.iter() {
             let cpu = get_cpu_data(cpu_id);
@@ -422,8 +392,7 @@ impl<'a> HyperCall<'a> {
             crate::device::irqchip::pic::clear_vectors(cpu_id);
             cpu.zone = None;
         }
-        drop(zone);
-        remove_zone(zone_id as _);
+        release_zone(zone);
         info!("zone {} has been shutdown", zone_id);
         HyperCallResult::Ok(0)
     }
@@ -472,10 +441,15 @@ impl<'a> HyperCall<'a> {
 
         // The root driver supplies an aligned, physically contiguous request.
         let pa = self.hv_get_real_pa(request) as usize;
-        let ptr = crate::memory::addr::phys_to_virt(pa) as *mut ZoneRamRequest;
+        let ptr = crate::memory::addr::phys_to_virt(pa) as *mut HvZoneRamRequest;
         let mut req = unsafe { ptr.read_volatile() };
-        req.pa = resolve_guest_ram(req.zone_id as usize, req.zone_generation, req.ipa, req.len)
-            .ok_or_else(|| hv_err!(EFAULT, "DMA range is outside the owning zone's RAM"))?;
+        req.pa = resolve_guest_ram(
+            req.owner.zone_id as usize,
+            req.owner.zone_generation,
+            req.ipa,
+            req.len,
+        )
+        .ok_or_else(|| hv_err!(EFAULT, "DMA range is outside the owning zone's RAM"))?;
         unsafe { ptr.write_volatile(req) };
         Ok(0)
     }

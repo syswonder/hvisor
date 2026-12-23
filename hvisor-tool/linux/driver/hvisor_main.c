@@ -59,7 +59,7 @@ extern int reset_control_assert(struct reset_control *rstc);
 extern int reset_control_deassert(struct reset_control *rstc);
 extern struct reset_control *get_reset_domain_by_id(unsigned int reset_id);
 
-struct virtio_bridge *virtio_bridge;
+HvVirtioBridge *virtio_bridge;
 static DEFINE_MUTEX(hvisor_zone_lifecycle_lock);
 int virtio_irq = -1;
 static struct task_struct *task = NULL;
@@ -72,12 +72,12 @@ static int hvisor_init_virtio(void) {
         pr_err("virtio device is not available\n");
         return ENOTTY;
     }
-    virtio_bridge = (struct virtio_bridge *)__get_free_pages(GFP_KERNEL, 0);
+    virtio_bridge = (HvVirtioBridge *)__get_free_pages(GFP_KERNEL, 0);
     if (virtio_bridge == NULL)
         return -ENOMEM;
     SetPageReserved(virt_to_page(virtio_bridge));
     // init device region
-    memset(virtio_bridge, 0, sizeof(struct virtio_bridge));
+    memset(virtio_bridge, 0, sizeof(HvVirtioBridge));
     err = hvisor_call(HVISOR_HC_INIT_VIRTIO, __pa(virtio_bridge), 0);
     if (err)
         return err;
@@ -144,8 +144,7 @@ static int hvisor_prepare_zone_ram(void) {
     if (ret)
         return ret;
     ret = hvisor_virtio_pci_reclaim_stale();
-    if (ret)
-        hvisor_virtio_pci_resume();
+    hvisor_virtio_pci_resume();
     return ret;
 }
 
@@ -182,7 +181,7 @@ static int hvisor_load_image(struct hvisor_load_image_args __user *arg) {
 
     ret = hvisor_prepare_zone_ram();
     if (ret)
-        goto unmap;
+        goto out;
 
     dst = (char *)vaddr + page_offs;
     if (copy_from_user(dst, u64_to_user_ptr(kargs.user_buffer), kargs.size)) {
@@ -199,8 +198,6 @@ static int hvisor_load_image(struct hvisor_load_image_args __user *arg) {
     flush_icache_range((unsigned long)dst, (unsigned long)dst + kargs.size);
 
 out:
-    hvisor_virtio_pci_resume();
-unmap:
     memunmap(vaddr);
     return ret;
 }
@@ -268,7 +265,6 @@ static int hvisor_zone_start(zone_config_t __user *arg) {
     err = hvisor_call(HVISOR_HC_START_ZONE, __pa(zone_config),
                       sizeof(zone_config_t));
     mutex_unlock(&scmi_lifecycle_lock);
-    hvisor_virtio_pci_resume();
 free_config:
     kfree(zone_config);
     return err;

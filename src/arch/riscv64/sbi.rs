@@ -20,10 +20,13 @@ use crate::arch::cpu::hartid_to_cpuid;
 #[cfg(isa_sstc)]
 use crate::arch::csr::{write_csr, CSR_VSTIMECMP};
 use crate::arch::vcpu::IRQ_VS_SOFT;
-use crate::cpu_data::{get_cpu_data, this_cpu_data, VcpuState};
+use crate::consts::INVALID_ADDRESS;
+use crate::cpu_data::{get_cpu_data, this_cpu_data, this_zone, wait_for_cpu_stop, VcpuState};
 use crate::device::irqchip::GuestIrqSignal;
-use crate::event::{send_event, IPI_EVENT_WAKEUP};
-use crate::hypercall::HyperCall;
+use crate::event::{clear_events, send_event, IPI_EVENT_SHUTDOWN, IPI_EVENT_WAKEUP};
+use crate::hypercall::{HyperCall, SGI_IPI_ID};
+use crate::memory::{addr, MemFlags, PAGE_SIZE};
+use crate::zone::{is_this_root_zone, release_zone};
 use core::sync::atomic::{AtomicU8, Ordering};
 #[cfg(not(isa_sstc))]
 use riscv::register::sie;
@@ -34,19 +37,43 @@ use sbi_spec::binary::{
     RET_ERR_ALREADY_AVAILABLE, RET_ERR_FAILED, RET_ERR_INVALID_PARAM, RET_ERR_NOT_SUPPORTED,
     RET_SUCCESS,
 };
-use sbi_spec::{base, hsm, legacy, rfnc, spi, time};
+use sbi_spec::{base, dbcn, hsm, legacy, rfnc, spi, srst, time};
 
 // Reserved for hvisor-tool.
 pub const EID_HVISOR: usize = 0x114514;
 
+/// Request M-mode hardware A/D updates on the calling hart (SBI FWFT).
+#[cfg(isa_svadu)]
+pub(super) fn enable_pte_ad_updates() {
+    const EID_FWFT: usize = 0x4657_4654;
+    const PTE_AD_HW_UPDATING: usize = 4;
+    let error: usize;
+    unsafe {
+        core::arch::asm!(
+            "ecall",
+            in("a7") EID_FWFT,
+            in("a6") 0usize, // FWFT_SET
+            inlateout("a0") PTE_AD_HW_UPDATING => error,
+            inlateout("a1") 1usize => _,
+            in("a2") 0usize, // Keep the setting unlocked.
+        );
+    }
+    // Older firmware may already enable ADUE without implementing FWFT.
+    if error != RET_SUCCESS && error != RET_ERR_NOT_SUPPORTED {
+        warn!("SBI FWFT could not enable hardware PTE A/D updates: {error:#x}");
+    }
+}
+
 // Hvisor supported SBI extensions.
-pub const NUM_EXT: usize = 6;
+pub const NUM_EXT: usize = 8;
 pub const EXT_TABLE: [usize; NUM_EXT] = [
     base::EID_BASE,
+    dbcn::EID_DBCN,
     time::EID_TIME,
     hsm::EID_HSM,
     spi::EID_SPI,
     rfnc::EID_RFNC,
+    srst::EID_SRST,
     EID_HVISOR,
 ];
 
@@ -145,6 +172,9 @@ pub fn sbi_vs_handler(current_cpu: &mut ArchCpu) {
         base::EID_BASE => {
             sbi_ret = sbi_base_handler(fid, current_cpu);
         }
+        dbcn::EID_DBCN => {
+            sbi_ret = sbi_dbcn_handler(fid, current_cpu);
+        }
         // Timer Extension (SBI Spec Chapter 6)
         time::EID_TIME => {
             sbi_ret = sbi_time_handler(fid, current_cpu);
@@ -160,6 +190,10 @@ pub fn sbi_vs_handler(current_cpu: &mut ArchCpu) {
         // RFENCE Extension (SBI Spec Chapter 8)
         rfnc::EID_RFNC => {
             sbi_ret = sbi_rfence_handler(fid, current_cpu);
+        }
+        // System Reset Extension (SBI Spec Chapter 10)
+        srst::EID_SRST => {
+            sbi_ret = sbi_srst_handler(fid, current_cpu);
         }
         // Hvisor Extension (Hvisor Defined)
         EID_HVISOR => {
@@ -203,6 +237,171 @@ pub fn sbi_vs_handler(current_cpu: &mut ArchCpu) {
         // This SBI call returns 0 upon success or an implementation specific negative error code.
         current_cpu.x[10] = sbi_ret.error as usize;
     }
+}
+
+/// Handle the guest debug console using the same firmware backend as legacy SBI.
+fn sbi_dbcn_handler(fid: usize, cpu: &ArchCpu) -> SbiRet {
+    let read = match fid {
+        dbcn::CONSOLE_WRITE_BYTE => {
+            return if firmware_console_putchar(cpu.x[10] & 0xff) == RET_SUCCESS {
+                SbiRet::success(0)
+            } else {
+                SbiRet::failed()
+            };
+        }
+        dbcn::CONSOLE_WRITE => false,
+        dbcn::CONSOLE_READ => true,
+        _ => return SbiRet::not_supported(),
+    };
+
+    let len = cpu.x[10];
+    let start = cpu.x[11];
+    if cpu.x[12] != 0 || start.checked_add(len).is_none() {
+        return SbiRet::invalid_param();
+    }
+    if len == 0 {
+        return SbiRet::success(0);
+    }
+
+    let zone = this_zone();
+    let guard = zone.read();
+    let memory = guard.gpm();
+    // RISC-V pt_init marks RAM executable and leaves device mappings non-executable.
+    let access = if read {
+        MemFlags::WRITE
+    } else {
+        MemFlags::READ
+    };
+    let mut valid = false;
+    memory.for_each_region(|region| {
+        valid |= region.flags.contains(MemFlags::EXECUTE | access)
+            && start >= region.start
+            && start + len <= region.start + region.size;
+    });
+    if !valid {
+        return SbiRet::invalid_param();
+    }
+
+    let Ok((phys, _, _)) = (unsafe { memory.page_table_query(start) }) else {
+        return SbiRet::invalid_param();
+    };
+    // SBI permits short transfers. Keep each call within one mapped page.
+    let len = len.min(PAGE_SIZE - addr::page_offset(start));
+    if console_backend() == ConsoleBackend::Dbcn {
+        return if read {
+            sbi_rt::console_read(sbi_rt::Physical::new(len, phys, 0))
+        } else {
+            sbi_rt::console_write(sbi_rt::Physical::new(len, phys, 0))
+        };
+    }
+
+    let ptr = addr::phys_to_virt(phys) as *mut u8;
+    for offset in 0..len {
+        if read {
+            let Some(byte) = sbi_console_getchar() else {
+                return SbiRet::success(offset);
+            };
+            unsafe { ptr.add(offset).write_volatile(byte) };
+        } else {
+            let byte = unsafe { ptr.add(offset).read_volatile() };
+            if firmware_console_putchar(byte as usize) != RET_SUCCESS {
+                return SbiRet::failed();
+            }
+        }
+    }
+    SbiRet::success(len)
+}
+
+/// Handle the SBI System Reset Extension (SRST).
+///
+/// The root zone owns the machine, so its reset requests are forwarded to the
+/// firmware. A non-root zone can only shut down its own virtual system: the
+/// zone is torn down and the calling vCPU never returns to the guest.
+/// Zone-scoped reboot is not implemented and reports `SBI_ERR_NOT_SUPPORTED`,
+/// so a non-root guest can never reset the physical host.
+fn sbi_srst_handler(fid: usize, cpu: &ArchCpu) -> SbiRet {
+    if fid != srst::SYSTEM_RESET {
+        warn!("SBI: unsupported sbi_srst_extension fid {:#x}", fid);
+        return SbiRet::not_supported();
+    }
+    let reset_type = cpu.x[10];
+    let reset_reason = cpu.x[11];
+    if reset_type > srst::RESET_TYPE_WARM_REBOOT as usize
+        || reset_reason > srst::RESET_REASON_SYSTEM_FAILURE as usize
+    {
+        return SbiRet::invalid_param();
+    }
+    info!(
+        "SBI SRST: CPU{} requests system_reset type={} reason={}",
+        cpu.cpuid, reset_type, reset_reason
+    );
+    if !is_this_root_zone() {
+        if reset_type != srst::RESET_TYPE_SHUTDOWN as usize {
+            warn!("SBI SRST: zone-scoped reboot is not supported");
+            return SbiRet::not_supported();
+        }
+        return shutdown_current_zone();
+    }
+    let ret = match (reset_type, reset_reason) {
+        (0, 0) => sbi_rt::system_reset(sbi_rt::Shutdown, sbi_rt::NoReason),
+        (0, 1) => sbi_rt::system_reset(sbi_rt::Shutdown, sbi_rt::SystemFailure),
+        (1, 0) => sbi_rt::system_reset(sbi_rt::ColdReboot, sbi_rt::NoReason),
+        (1, 1) => sbi_rt::system_reset(sbi_rt::ColdReboot, sbi_rt::SystemFailure),
+        (2, 0) => sbi_rt::system_reset(sbi_rt::WarmReboot, sbi_rt::NoReason),
+        (2, 1) => sbi_rt::system_reset(sbi_rt::WarmReboot, sbi_rt::SystemFailure),
+        _ => unreachable!(),
+    };
+    if ret.error == RET_SUCCESS {
+        // A successful system reset does not return. Reaching this point means
+        // the firmware ignored the request, so do not report success.
+        warn!("SBI SRST: firmware returned without resetting the machine");
+        SbiRet::failed()
+    } else {
+        ret
+    }
+}
+
+/// Stop the calling non-root zone and park its vCPUs.
+fn shutdown_current_zone() -> SbiRet {
+    let zone = this_zone();
+    if !zone.begin_stop() {
+        // The teardown owner can finish once this vCPU has parked.
+        drop(zone);
+        this_cpu_data().arch_cpu.idle();
+    }
+
+    let self_cpu = this_cpu_data().id;
+    let cpus = zone.cpu_set();
+    for cpu_id in cpus.iter_except(self_cpu) {
+        let cpu = get_cpu_data(cpu_id);
+        let _lock = cpu.ctrl_lock.lock();
+        cpu.cpu_on_entry = INVALID_ADDRESS;
+        if !cpu.vcpu.state.is_stopped() {
+            send_event(cpu_id, SGI_IPI_ID as _, IPI_EVENT_SHUTDOWN);
+        }
+    }
+
+    for cpu_id in cpus.iter_except(self_cpu) {
+        if !wait_for_cpu_stop(cpu_id) {
+            zone.set_err();
+            zone.cancel_stop();
+            return SbiRet::failed();
+        }
+    }
+
+    this_cpu_data().arch_cpu.idle_with(|| {
+        for cpu_id in cpus.iter() {
+            let cpu = get_cpu_data(cpu_id);
+            let _lock = cpu.ctrl_lock.lock();
+            clear_events(cpu_id);
+            cpu.cpu_on_entry = INVALID_ADDRESS;
+            cpu.vcpu.clear_irq_state();
+            cpu.zone = None;
+        }
+        let zone_id = zone.id();
+        release_zone(zone);
+        info!("zone {} has been shutdown", zone_id);
+    });
 }
 
 /// Handle SBI Base Extension calls.
@@ -353,7 +552,7 @@ pub fn sbi_hsm_start_handler(current_cpu: &mut ArchCpu) -> SbiRet {
         );
         let target_cpu = get_cpu_data(cpuid);
         let _lock = target_cpu.ctrl_lock.lock();
-        if !target_cpu.vcpu.state.is_stopped() {
+        if this_zone().is_stopping() || !target_cpu.vcpu.state.is_stopped() {
             sbi_ret.error = RET_ERR_FAILED;
         } else {
             target_cpu.cpu_on_entry = start_addr;

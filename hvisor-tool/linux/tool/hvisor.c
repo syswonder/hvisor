@@ -298,19 +298,17 @@ static int parse_arch_config(cJSON *root, zone_config_t *config) {
         CHECK_JSON_NULL(gicv_base_json, "gicv_base")
         CHECK_JSON_NULL(gicv_size_json, "gicv_size")
 
-        struct Gicv2Payload *gicv2_payload = &arch_config->gic_config.gicv2;
-        struct Gicv2Config *gicv2 = &gicv2_payload->gicv2_config;
-
-        gicv2_payload->gic_version_tag = 0;
-        if (parse_json_linux_u64(gicd_base_json, &gicv2->gicd_base) != 0 ||
-            parse_json_linux_u64(gicd_size_json, &gicv2->gicd_size) != 0 ||
-            parse_json_linux_u64(gicc_base_json, &gicv2->gicc_base) != 0 ||
-            parse_json_linux_u64(gicc_size_json, &gicv2->gicc_size) != 0 ||
-            parse_json_linux_u64(gicc_offset_json, &gicv2->gicc_offset) != 0 ||
-            parse_json_linux_u64(gich_base_json, &gicv2->gich_base) != 0 ||
-            parse_json_linux_u64(gich_size_json, &gicv2->gich_size) != 0 ||
-            parse_json_linux_u64(gicv_base_json, &gicv2->gicv_base) != 0 ||
-            parse_json_linux_u64(gicv_size_json, &gicv2->gicv_size) != 0) {
+        arch_config->gic_config.tag = GicConfig_Gicv2;
+        Gicv2Config *gicv2 = &arch_config->gic_config.gicv2;
+        if (parse_json_u64(gicd_base_json, &gicv2->gicd_base) != 0 ||
+            parse_json_u64(gicd_size_json, &gicv2->gicd_size) != 0 ||
+            parse_json_u64(gicc_base_json, &gicv2->gicc_base) != 0 ||
+            parse_json_u64(gicc_size_json, &gicv2->gicc_size) != 0 ||
+            parse_json_u64(gicc_offset_json, &gicv2->gicc_offset) != 0 ||
+            parse_json_u64(gich_base_json, &gicv2->gich_base) != 0 ||
+            parse_json_u64(gich_size_json, &gicv2->gich_size) != 0 ||
+            parse_json_u64(gicv_base_json, &gicv2->gicv_base) != 0 ||
+            parse_json_u64(gicv_size_json, &gicv2->gicv_size) != 0) {
             log_error("Failed to parse gicv2 config\n");
             return -1;
         }
@@ -320,14 +318,12 @@ static int parse_arch_config(cJSON *root, zone_config_t *config) {
         CHECK_JSON_NULL(gicd_size_json, "gicd_size")
         CHECK_JSON_NULL(gicr_size_json, "gicr_size")
 
-        struct Gicv3Payload *gicv3_payload = &arch_config->gic_config.gicv3;
-        struct Gicv3Config *gicv3 = &gicv3_payload->gicv3_config;
-
-        gicv3_payload->gic_version_tag = 1;
-        if (parse_json_linux_u64(gicd_base_json, &gicv3->gicd_base) != 0 ||
-            parse_json_linux_u64(gicd_size_json, &gicv3->gicd_size) != 0 ||
-            parse_json_linux_u64(gicr_base_json, &gicv3->gicr_base) != 0 ||
-            parse_json_linux_u64(gicr_size_json, &gicv3->gicr_size) != 0) {
+        arch_config->gic_config.tag = GicConfig_Gicv3;
+        Gicv3Config *gicv3 = &arch_config->gic_config.gicv3;
+        if (parse_json_u64(gicd_base_json, &gicv3->gicd_base) != 0 ||
+            parse_json_u64(gicd_size_json, &gicv3->gicd_size) != 0 ||
+            parse_json_u64(gicr_base_json, &gicv3->gicr_base) != 0 ||
+            parse_json_u64(gicr_size_json, &gicv3->gicr_size) != 0) {
             log_error("Failed to parse gicv3 config\n");
             return -1;
         }
@@ -335,8 +331,8 @@ static int parse_arch_config(cJSON *root, zone_config_t *config) {
         if (gits_base_json == NULL || gits_size_json == NULL) {
             log_warn("No gits fields in arch_config.\n");
         } else {
-            if (parse_json_linux_u64(gits_base_json, &gicv3->gits_base) != 0 ||
-                parse_json_linux_u64(gits_size_json, &gicv3->gits_size) != 0) {
+            if (parse_json_u64(gits_base_json, &gicv3->gits_base) != 0 ||
+                parse_json_u64(gits_size_json, &gicv3->gits_size) != 0) {
                 log_error("Failed to parse gits config\n");
                 return -1;
             }
@@ -354,7 +350,7 @@ static int parse_arch_config(cJSON *root, zone_config_t *config) {
         arch_config->is_aarch32 = is_aarch32_json->valueint;
     }
     if (memory_map_addr_json == NULL) {
-        arch_config->uefi_config.no_uefi_tag = 1;
+        arch_config->uefi_config.tag = UefiConfig_NoUefi;
         log_info("No Uefi Config found. This is a normal phenomenon. "
                  "Currently, hvisor "
                  "nonroot only supports legacy.\n");
@@ -362,16 +358,11 @@ static int parse_arch_config(cJSON *root, zone_config_t *config) {
         CHECK_JSON_NULL(memory_map_addr_json, "memory_map_addr");
         CHECK_JSON_NULL(memory_map_size_json, "memory_map_size");
         CHECK_JSON_NULL(sys_map_addr_json, "sys_map_addr");
-        struct UefiPayload *uefi_payload =
-            &arch_config->uefi_config.uefi_payload;
-        struct Uefi *uefi = &uefi_payload->uefi;
-
-        uefi_payload->uefi_tag = 0;
-        if (parse_json_linux_u64(memory_map_addr_json,
-                                 &uefi->memory_map_addr) != 0 ||
-            parse_json_linux_u64(memory_map_size_json,
-                                 &uefi->memory_map_size) != 0 ||
-            parse_json_linux_u64(sys_map_addr_json, &uefi->sys_map_addr) != 0) {
+        arch_config->uefi_config.tag = UefiConfig_Uefi;
+        Uefi *uefi = &arch_config->uefi_config.uefi;
+        if (parse_json_u64(memory_map_addr_json, &uefi->memory_map_addr) != 0 ||
+            parse_json_u64(memory_map_size_json, &uefi->memory_map_size) != 0 ||
+            parse_json_u64(sys_map_addr_json, &uefi->sys_map_addr) != 0) {
             log_error("Failed to parse uefi config\n");
             return -1;
         }
@@ -397,10 +388,10 @@ static int parse_arch_config(cJSON *root, zone_config_t *config) {
         return -1;
     }
 
-    if (parse_json_linux_u64(plic_base_json, &arch_config->plic_base) != 0 ||
-        parse_json_linux_u64(plic_size_json, &arch_config->plic_size) != 0 ||
-        parse_json_linux_u64(aplic_base_json, &arch_config->aplic_base) != 0 ||
-        parse_json_linux_u64(aplic_size_json, &arch_config->aplic_size) != 0) {
+    if (parse_json_u64(plic_base_json, &arch_config->plic_base) != 0 ||
+        parse_json_u64(plic_size_json, &arch_config->plic_size) != 0 ||
+        parse_json_u64(aplic_base_json, &arch_config->aplic_base) != 0 ||
+        parse_json_u64(aplic_size_json, &arch_config->aplic_size) != 0) {
         log_error("Failed to parse plic/aplic config\n");
         return -1;
     }
@@ -446,20 +437,18 @@ static int parse_arch_config(cJSON *root, zone_config_t *config) {
     cJSON *screen_base_json =
         SAFE_CJSON_GET_OBJECT_ITEM(arch_config_json, "screen_base");
 
-    if (parse_json_linux_u64(ioapic_base_json, &arch_config->ioapic_base) !=
-            0 ||
-        parse_json_linux_u64(ioapic_size_json, &arch_config->ioapic_size) !=
-            0 ||
+    if (parse_json_u64(ioapic_base_json, &arch_config->ioapic_base) != 0 ||
+        parse_json_u64(ioapic_size_json, &arch_config->ioapic_size) != 0 ||
         (!multiboot_enabled &&
-         parse_json_linux_u64(kernel_entry_gpa_json,
-                              &arch_config->kernel_entry_gpa)) != 0) {
+         parse_json_u64(kernel_entry_gpa_json,
+                        &arch_config->kernel_entry_gpa)) != 0) {
         log_error("Failed to parse ioapic or kernel_entry_gpa\n");
         return -1;
     }
 
     if (boot_filepath_json != NULL && !multiboot_enabled) {
-        __u64 boot_load_paddr;
-        if (parse_json_linux_u64(boot_load_paddr_json, &boot_load_paddr) != 0) {
+        uint64_t boot_load_paddr;
+        if (parse_json_u64(boot_load_paddr_json, &boot_load_paddr) != 0) {
             log_error("Failed to parse boot_load_paddr\n");
             return -1;
         }
@@ -470,10 +459,10 @@ static int parse_arch_config(cJSON *root, zone_config_t *config) {
     }
 
     if (setup_filepath_json != NULL) {
-        __u64 setup_load_hpa;
-        if (parse_json_linux_u64(setup_load_gpa_json,
-                                 &arch_config->setup_load_gpa) != 0 ||
-            parse_json_linux_u64(setup_load_hpa_json, &setup_load_hpa) != 0) {
+        uint64_t setup_load_hpa;
+        if (parse_json_u64(setup_load_gpa_json, &arch_config->setup_load_gpa) !=
+                0 ||
+            parse_json_u64(setup_load_hpa_json, &setup_load_hpa) != 0) {
             log_error("Failed to parse setup_load_gpa or setup_load_hpa\n");
             return -1;
         }
@@ -484,11 +473,10 @@ static int parse_arch_config(cJSON *root, zone_config_t *config) {
     }
 
     if (cmdline_json != NULL) {
-        __u64 cmdline_load_hpa;
-        if (parse_json_linux_u64(cmdline_load_gpa_json,
-                                 &arch_config->cmdline_load_gpa) != 0 ||
-            parse_json_linux_u64(cmdline_load_hpa_json, &cmdline_load_hpa) !=
-                0) {
+        uint64_t cmdline_load_hpa;
+        if (parse_json_u64(cmdline_load_gpa_json,
+                           &arch_config->cmdline_load_gpa) != 0 ||
+            parse_json_u64(cmdline_load_hpa_json, &cmdline_load_hpa) != 0) {
             log_error("Failed to parse cmdline_load_gpa or cmdline_load_hpa\n");
             return -1;
         }
@@ -499,27 +487,27 @@ static int parse_arch_config(cJSON *root, zone_config_t *config) {
     }
 
     if (initrd_filepath_json != NULL) {
-        __u64 initrd_load_hpa;
-        if (parse_json_linux_u64(initrd_load_gpa_json,
-                                 &arch_config->initrd_load_gpa) != 0 ||
-            parse_json_linux_u64(initrd_load_hpa_json, &initrd_load_hpa) != 0) {
+        uint64_t initrd_load_hpa;
+        if (parse_json_u64(initrd_load_gpa_json,
+                           &arch_config->initrd_load_gpa) != 0 ||
+            parse_json_u64(initrd_load_hpa_json, &initrd_load_hpa) != 0) {
             log_error("Failed to parse initrd_load_gpa or initrd_load_hpa\n");
             return -1;
         }
         arch_config->initrd_size = load_image_to_memory(
             initrd_filepath_json->valuestring, initrd_load_hpa);
 
-        log_info("initrd size: %llu", arch_config->initrd_size);
+        log_info("initrd size: %llu",
+                 (unsigned long long)arch_config->initrd_size);
     }
 
-    if (parse_json_linux_u64(rsdp_memory_region_id_json,
-                             &arch_config->rsdp_memory_region_id) != 0 ||
-        parse_json_linux_u64(acpi_memory_region_id_json,
-                             &arch_config->acpi_memory_region_id) != 0 ||
-        parse_json_linux_u64(uefi_memory_region_id_json,
-                             &arch_config->uefi_memory_region_id) != 0 ||
-        parse_json_linux_u64(screen_base_json, &arch_config->screen_base) !=
-            0) {
+    if (parse_json_u64(rsdp_memory_region_id_json,
+                       &arch_config->rsdp_memory_region_id) != 0 ||
+        parse_json_u64(acpi_memory_region_id_json,
+                       &arch_config->acpi_memory_region_id) != 0 ||
+        parse_json_u64(uefi_memory_region_id_json,
+                       &arch_config->uefi_memory_region_id) != 0 ||
+        parse_json_u64(screen_base_json, &arch_config->screen_base) != 0) {
         log_error("Failed to parse region ids or screen_base\n");
         return -1;
     }
@@ -601,29 +589,24 @@ static int parse_pci_config(cJSON *root, zone_config_t *config) {
             SAFE_CJSON_GET_OBJECT_ITEM(pci_config_json, "domain");
         CHECK_JSON_NULL_ERR_OUT(domain_json, "domain")
 
-        if (parse_json_linux_u64(ecam_base_json, &pci_config->ecam_base) != 0 ||
-            parse_json_linux_u64(ecam_size_json, &pci_config->ecam_size) != 0 ||
-            parse_json_linux_u64(io_base_json, &pci_config->io_base) != 0 ||
-            parse_json_linux_u64(io_size_json, &pci_config->io_size) != 0 ||
-            parse_json_linux_u64(pci_io_base_json, &pci_config->pci_io_base) !=
+        if (parse_json_u64(ecam_base_json, &pci_config->ecam_base) != 0 ||
+            parse_json_u64(ecam_size_json, &pci_config->ecam_size) != 0 ||
+            parse_json_u64(io_base_json, &pci_config->io_base) != 0 ||
+            parse_json_u64(io_size_json, &pci_config->io_size) != 0 ||
+            parse_json_u64(pci_io_base_json, &pci_config->pci_io_base) != 0 ||
+            parse_json_u64(mem32_base_json, &pci_config->mem32_base) != 0 ||
+            parse_json_u64(mem32_size_json, &pci_config->mem32_size) != 0 ||
+            parse_json_u64(pci_mem32_base_json, &pci_config->pci_mem32_base) !=
                 0 ||
-            parse_json_linux_u64(mem32_base_json, &pci_config->mem32_base) !=
+            parse_json_u64(mem64_base_json, &pci_config->mem64_base) != 0 ||
+            parse_json_u64(mem64_size_json, &pci_config->mem64_size) != 0 ||
+            parse_json_u64(pci_mem64_base_json, &pci_config->pci_mem64_base) !=
                 0 ||
-            parse_json_linux_u64(mem32_size_json, &pci_config->mem32_size) !=
+            parse_json_u32(bus_range_begin_json,
+                           &pci_config->bus_range_begin) != 0 ||
+            parse_json_u32(bus_range_end_json, &pci_config->bus_range_end) !=
                 0 ||
-            parse_json_linux_u64(pci_mem32_base_json,
-                                 &pci_config->pci_mem32_base) != 0 ||
-            parse_json_linux_u64(mem64_base_json, &pci_config->mem64_base) !=
-                0 ||
-            parse_json_linux_u64(mem64_size_json, &pci_config->mem64_size) !=
-                0 ||
-            parse_json_linux_u64(pci_mem64_base_json,
-                                 &pci_config->pci_mem64_base) != 0 ||
-            parse_json_linux_u32(bus_range_begin_json,
-                                 &pci_config->bus_range_begin) != 0 ||
-            parse_json_linux_u32(bus_range_end_json,
-                                 &pci_config->bus_range_end) != 0 ||
-            parse_json_linux_u8(domain_json, &pci_config->domain) != 0) {
+            parse_json_u8(domain_json, &pci_config->domain) != 0) {
             log_error("Failed to parse pci_config\n");
             goto err_out;
         }
@@ -667,16 +650,14 @@ static int parse_pci_config(cJSON *root, zone_config_t *config) {
         cJSON *dev_type_json =
             SAFE_CJSON_GET_OBJECT_ITEM(dev_config_json, "dev_type");
 
-        if (parse_json_linux_u8(dev_domain_json, &dev_config->domain) != 0 ||
-            parse_json_linux_u8(dev_bus_json, &dev_config->bus) != 0 ||
-            parse_json_linux_u8(dev_device_json, &dev_config->device) != 0 ||
-            parse_json_linux_u8(dev_function_json, &dev_config->function) !=
-                0 ||
-            parse_json_linux_u8(dev_vbus_json, &dev_config->v_bus) != 0 ||
-            parse_json_linux_u8(dev_vdevice_json, &dev_config->v_device) != 0 ||
-            parse_json_linux_u8(dev_vfunction_json, &dev_config->v_function) !=
-                0 ||
-            parse_json_linux_u32(dev_type_json, &dev_config->dev_type) != 0) {
+        if (parse_json_u8(dev_domain_json, &dev_config->domain) != 0 ||
+            parse_json_u8(dev_bus_json, &dev_config->bus) != 0 ||
+            parse_json_u8(dev_device_json, &dev_config->device) != 0 ||
+            parse_json_u8(dev_function_json, &dev_config->function) != 0 ||
+            parse_json_u8(dev_vbus_json, &dev_config->v_bus) != 0 ||
+            parse_json_u8(dev_vdevice_json, &dev_config->v_device) != 0 ||
+            parse_json_u8(dev_vfunction_json, &dev_config->v_function) != 0 ||
+            parse_json_u32(dev_type_json, &dev_config->dev_type) != 0) {
             log_error("Failed to parse pci device config\n");
             goto err_out;
         }
@@ -799,11 +780,11 @@ static int zone_start_from_json(const char *json_config_path,
             SAFE_CJSON_GET_OBJECT_ITEM(region, "virtual_start");
         cJSON *size_json = SAFE_CJSON_GET_OBJECT_ITEM(region, "size");
 
-        if (parse_json_linux_u64(physical_start_json,
-                                 &mem_region->physical_start) != 0 ||
-            parse_json_linux_u64(virtual_start_json,
-                                 &mem_region->virtual_start) != 0 ||
-            parse_json_linux_u64(size_json, &mem_region->size) != 0) {
+        if (parse_json_u64(physical_start_json, &mem_region->physical_start) !=
+                0 ||
+            parse_json_u64(virtual_start_json, &mem_region->virtual_start) !=
+                0 ||
+            parse_json_u64(size_json, &mem_region->size) != 0) {
             log_error("Failed to parse memory region %d\n", i);
             goto err_out;
         }
@@ -811,13 +792,13 @@ static int zone_start_from_json(const char *json_config_path,
         const char *type_str =
             SAFE_CJSON_GET_OBJECT_ITEM(region, "type")->valuestring;
         if (strcmp(type_str, "ram") == 0) {
-            mem_region->type = MEM_TYPE_RAM;
+            mem_region->mem_type = MEM_TYPE_RAM;
         } else if (strcmp(type_str, "io") == 0) {
             // io device
-            mem_region->type = MEM_TYPE_IO;
+            mem_region->mem_type = MEM_TYPE_IO;
         } else if (strcmp(type_str, "virtio") == 0) {
             // virtio device
-            mem_region->type = MEM_TYPE_VIRTIO;
+            mem_region->mem_type = MEM_TYPE_VIRTIO;
         } else {
             log_error("Unknown memory region type: %s", type_str);
             goto err_out;
@@ -825,7 +806,7 @@ static int zone_start_from_json(const char *json_config_path,
 
         log_debug("memory_region %d: type %d, physical_start %llx, "
                   "virtual_start %llx, size %llx",
-                  i, mem_region->type, mem_region->physical_start,
+                  i, mem_region->mem_type, mem_region->physical_start,
                   mem_region->virtual_start, mem_region->size);
     }
 
@@ -880,14 +861,12 @@ static int zone_start_from_json(const char *json_config_path,
         cJSON *out_sec_size_json =
             SAFE_CJSON_GET_OBJECT_ITEM(ivc_config_json, "out_sec_size");
 
-        if (parse_json_linux_u64(shared_mem_ipa_json,
-                                 &ivc_config->shared_mem_ipa) != 0 ||
-            parse_json_linux_u64(control_table_ipa_json,
-                                 &ivc_config->control_table_ipa) != 0 ||
-            parse_json_linux_u32(rw_sec_size_json, &ivc_config->rw_sec_size) !=
+        if (parse_json_u64(shared_mem_ipa_json, &ivc_config->shared_mem_ipa) !=
                 0 ||
-            parse_json_linux_u32(out_sec_size_json,
-                                 &ivc_config->out_sec_size) != 0) {
+            parse_json_u64(control_table_ipa_json,
+                           &ivc_config->control_table_ipa) != 0 ||
+            parse_json_u32(rw_sec_size_json, &ivc_config->rw_sec_size) != 0 ||
+            parse_json_u32(out_sec_size_json, &ivc_config->out_sec_size) != 0) {
             log_error("Failed to parse ivc config\n");
             goto err_out;
         }
@@ -904,11 +883,10 @@ static int zone_start_from_json(const char *json_config_path,
                  ivc_config->max_peers);
     }
 
-    if (parse_json_linux_u64(entry_point_json, &config->entry_point) != 0 ||
-        parse_json_linux_u64(kernel_load_paddr_json,
-                             &config->kernel_load_paddr) != 0 ||
-        parse_json_linux_u64(dtb_load_paddr_json, &config->dtb_load_paddr) !=
-            0) {
+    if (parse_json_u64(entry_point_json, &config->entry_point) != 0 ||
+        parse_json_u64(kernel_load_paddr_json, &config->kernel_load_paddr) !=
+            0 ||
+        parse_json_u64(dtb_load_paddr_json, &config->dtb_load_paddr) != 0) {
         log_error("Failed to parse entry_point, kernel_load_paddr or "
                   "dtb_load_paddr\n");
         goto err_out;
@@ -948,7 +926,7 @@ static int zone_start_from_json(const char *json_config_path,
         log_error("Zone name too long: %s", name_json->valuestring);
         goto err_out;
     }
-    strncpy(config->name, name_json->valuestring, CONFIG_NAME_MAXLEN);
+    strncpy((char *)config->name, name_json->valuestring, CONFIG_NAME_MAXLEN);
 
     log_info("Zone name: %s", config->name);
 

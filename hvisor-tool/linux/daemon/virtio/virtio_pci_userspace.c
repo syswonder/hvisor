@@ -203,7 +203,7 @@ static int create_userspace_pci_dev(const struct virtio_pci_config_req *request,
 
     dev->owner.zone_id = info->zone_id;
     dev->owner.zone_generation = request->zone_generation;
-    pthread_mutex_lock(&ZONE_MEM_MUTEX);
+    pthread_rwlock_rdlock(&ZONE_MEM_LOCK);
     for (i = 0; i < dev->num_of_vq; i++) {
         UserspacePciVirtQueue mapped;
         ret = map_userspace_pci_queue(&dev->owner, &info->vqs[i], &mapped);
@@ -211,7 +211,7 @@ static int create_userspace_pci_dev(const struct virtio_pci_config_req *request,
             break;
         dev->queues[i] = info->vqs[i];
     }
-    pthread_mutex_unlock(&ZONE_MEM_MUTEX);
+    pthread_rwlock_unlock(&ZONE_MEM_LOCK);
     if (ret)
         goto err_out;
 
@@ -326,7 +326,7 @@ static bool handle_userspace_pci_data(void) {
         }
 
         /* The daemon can unmap zone RAM during its cleanup handshake. */
-        pthread_mutex_lock(&ZONE_MEM_MUTEX);
+        pthread_rwlock_rdlock(&ZONE_MEM_LOCK);
         ret = map_userspace_pci_queue(&dev->owner,
                                       &dev->queues[req.info.queue_id], &queue);
         if (!ret) {
@@ -342,7 +342,7 @@ static bool handle_userspace_pci_data(void) {
                 break;
             }
         }
-        pthread_mutex_unlock(&ZONE_MEM_MUTEX);
+        pthread_rwlock_unlock(&ZONE_MEM_LOCK);
         if (ret != 0) {
             log_error("userspace pci backend: failed to process dev %u type %u "
                       "queue %u, ret=%d",

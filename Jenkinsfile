@@ -155,10 +155,6 @@ def finishGithubCheck(String checkName, String buildResult) {
     publishGithubCheckCompleted(checkName, conclusion)
 }
 
-def hasCiTests() {
-    return getBidConfig(loadCiYaml(), env.BID) != null
-}
-
 def toolchainPathShell() {
     return "export PATH=${env.CARGO_HOME}/bin:${env.TOOLCHAIN_PATHS}:\$PATH"
 }
@@ -182,33 +178,6 @@ def kconfigSetupShell(String arch, String board) {
         fi
         make defconfig ARCH=${arch} BOARD=${board} BID=
     """
-}
-
-/** Keep the curated CI BID inventory separate from platform-directory discovery. */
-def matrixBids() {
-    return [
-        'aarch64/imx8mp',
-        'aarch64/jeston-orin',
-        'aarch64/ok6254-c',
-        'aarch64/phytium-pi',
-        'aarch64/qemu-gicv2',
-        'aarch64/qemu-gicv3',
-        'aarch64/rk3568',
-        'aarch64/rk3588',
-        'aarch64/sysoul_x3300',
-        'aarch64/zcu102',
-        'loongarch64/ls3a5000',
-        'loongarch64/ls3a6000',
-        'riscv64/hifive-premier-p550',
-        'riscv64/megrez',
-        'riscv64/qemu-aia',
-        'riscv64/qemu-plic',
-        'riscv64/ur-dp1000',
-        'x86_64/ecx-2300f-peg',
-        'x86_64/nuc14mnk',
-        'x86_64/qemu',
-        'x86_64/qemu_asterinas',
-    ]
 }
 
 def compileMatrixCell() {
@@ -264,10 +233,17 @@ def prepareMatrixTest() {
     }
 
     if (mode == 'qemu') {
-        def prepareScript = "jenkins/prepare.sh"
+        String prepareMethod = (testsCfg.prepare_method ?: 'mount').toString().trim()
+        def preparation = [
+            mount: [command: 'sudo -E env', script: 'jenkins/prepare.sh'],
+            debugfs: [command: 'env', script: 'jenkins/prepare_ext4.sh'],
+        ][prepareMethod]
+        if (preparation == null) {
+            error("jenkins/ci.yaml BID=${env.BID}: unsupported tests.prepare_method='${prepareMethod}'")
+        }
         def externalFile = "${env.TEST_IMG_BASE}/${arch}/${artifactDir}"
         def configure = "./platform/${arch}/${board}/"
-        echo "Prepare rootfs [BID=${env.BID}]"
+        echo "Prepare rootfs [BID=${env.BID}, method=${prepareMethod}]"
         sh """
             cp -r ${externalFile}/* ${configure}
             if [ "${artifactDir}" != "${board}" ]; then
@@ -276,56 +252,22 @@ def prepareMatrixTest() {
                 cp "${env.TEST_IMG_BASE}/${arch}/${board}/image/kernel/vmlinux.bin" "${configure}/image/kernel/vmlinux.bin"
                 cp "${env.TEST_IMG_BASE}/${arch}/${board}/image/virtdisk/rootfs1.img" "${configure}/image/virtdisk/rootfs1.img"
             fi
-            chmod +x "${prepareScript}"
-            sudo -E env \\
+            ${preparation.command} \\
                 ARCH="${arch}" \\
                 BOARD="${board}" \\
                 KDIR="${kdir}" \\
                 WORKSPACE_ROOT="\$(pwd)" \\
                 HVISOR_TOOL_PATH="${env.HVISOR_TOOL_PATH}" \\
-                "${prepareScript}"
+                sh "${preparation.script}"
         """
     } else if (mode == 'board') {
-        def tftpDir = (testsCfg.tftp_dir ?: env.TFTP_DIR).toString()
-        def zone0Dtbs = testsCfg.zone0_dtbs ?: []
-        if (testsCfg.zone0_dtb) {
-            zone0Dtbs = [testsCfg.zone0_dtb]
-        }
-        def zone0Image = (testsCfg.zone0_image ?: "${kdir}/arch/arm64/boot/Image").toString()
-        echo "Deploy TFTP artifacts [BID=${env.BID}, TFTP_DIR=${tftpDir}]"
+        echo "Stage hvisor.bin in the cell workspace [BID=${env.BID}]"
         sh """
             export TERM=\${TERM:-xterm}
             ${toolchainPathShell()}
             tftp_staging="\$(pwd)/.tftp-staging"
-            rm -rf "\${tftp_staging}"
             make cp ARCH=${arch} BOARD=${board} MODE=release TFTP_DIR="\${tftp_staging}"
-            test -f "\${tftp_staging}/hvisor.bin"
-            sudo mkdir -p "${tftpDir}"
-            sudo find "${tftpDir}" -mindepth 1 -maxdepth 1 -type f -delete
-            sudo cp "\${tftp_staging}/hvisor.bin" "${tftpDir}/"
-            test -f "${tftpDir}/hvisor.bin" || {
-                echo "error: hvisor.bin missing in ${tftpDir}" >&2
-                exit 1
-            }
-        """
-        zone0Dtbs.each { dtb ->
-            sh """
-                test -f "${dtb}"
-                sudo cp "${dtb}" "${tftpDir}/"
-            """
-        }
-        sh """
-            test -f "${zone0Image}" || {
-                echo "error: zone0 kernel Image not found: ${zone0Image}" >&2
-                exit 1
-            }
-            sudo cp "${zone0Image}" "${tftpDir}/Image"
-            test -f "${tftpDir}/Image" || {
-                echo "error: Image missing in ${tftpDir}" >&2
-                exit 1
-            }
-            sudo chmod -R a+rX "${tftpDir}"
-            ls -la "${tftpDir}"
+            test -s "\${tftp_staging}/hvisor.bin"
         """
     } else {
         error("jenkins/ci.yaml BID=${env.BID}: unsupported tests.mode='${mode}'")
@@ -340,7 +282,7 @@ def runMatrixTests() {
         sh """
             export TERM=\${TERM:-xterm}
             sudo -E python3 jenkins/ci_runner.py \
-                --bid "${env.BID}"
+                --bid "${env.BID}" --deploy-tftp
         """
     } else {
         sh """
@@ -370,16 +312,14 @@ def runMatrixCell(String bid, Map profile) {
                 stage("${bid} / Compile") {
                     compileMatrixCell()
                 }
-                if (hasCiTests()) {
-                    stage("${bid} / Build hvisor-tool") {
-                        buildMatrixTool()
-                    }
-                    stage("${bid} / Prepare test") {
-                        prepareMatrixTest()
-                    }
-                    stage("${bid} / Run test cases") {
-                        runMatrixTests()
-                    }
+                stage("${bid} / Build hvisor-tool") {
+                    buildMatrixTool()
+                }
+                stage("${bid} / Prepare test") {
+                    prepareMatrixTest()
+                }
+                stage("${bid} / Run test cases") {
+                    runMatrixTests()
                 }
             }
         } catch (FlowInterruptedException interrupted) {
@@ -474,12 +414,20 @@ def runMatrixWorker(String worker, String stateFile, Map setup) {
 }
 
 def runBoundedMatrix() {
-    def bids = matrixBids()
-    // A configured test (including a BID alias) must never silently disappear.
+    def compileBids = sh(
+        returnStdout: true,
+        script: 'python3 jenkins/discover_platforms.py --format lines',
+    ).readLines()
+    def bids = []
     for (def entry : loadCiYaml().bids) {
-        def bid = (entry?.bid ?: '').toString().trim()
-        if (!bids.contains(bid)) {
-            error("jenkins/ci.yaml BID is missing from CI matrix: ${bid}")
+        if (entry?.tests != null) {
+            def bid = (entry.bid ?: '').toString().trim()
+            def arch = parseBid(bid).arch
+            def board = platformBoard(bid, entry.platform_board?.toString() ?: '')
+            if (!compileBids.contains("${arch}/${board}".toString())) {
+                error("jenkins/ci.yaml BID ${bid} maps to ${arch}/${board}, missing platform defconfig")
+            }
+            bids.add(bid)
         }
     }
 
@@ -638,7 +586,7 @@ pipeline {
             }
         }
 
-        stage('Multi-Platform Matrix') {
+        stage('Integration Tests') {
             steps {
                 script { runBoundedMatrix() }
             }

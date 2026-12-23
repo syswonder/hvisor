@@ -6,14 +6,14 @@
 #include "log.h"
 #include "virtio_internal.h"
 
-pthread_mutex_t ZONE_MEM_MUTEX = PTHREAD_MUTEX_INITIALIZER;
+pthread_rwlock_t ZONE_MEM_LOCK = PTHREAD_RWLOCK_INITIALIZER;
 struct zone_mem zone_mem[MAX_ZONES];
 
 void *get_virt_addr(void *zonex_ipa, int zone_id) {
     if (zone_id < 0 || zone_id >= MAX_ZONES)
         return NULL;
 
-    pthread_mutex_lock(&ZONE_MEM_MUTEX);
+    pthread_rwlock_rdlock(&ZONE_MEM_LOCK);
     struct zone_mem *z = &zone_mem[zone_id];
     uintptr_t ipa = (uintptr_t)zonex_ipa;
 
@@ -22,12 +22,12 @@ void *get_virt_addr(void *zonex_ipa, int zone_id) {
         uintptr_t rig = z->regions[i].zonex_ipa + z->regions[i].mem_size;
         if (lef <= ipa && ipa < rig) {
             void *virt_addr = (void *)(ipa - lef + z->regions[i].virt_addr);
-            pthread_mutex_unlock(&ZONE_MEM_MUTEX);
+            pthread_rwlock_unlock(&ZONE_MEM_LOCK);
             return virt_addr;
         }
     }
 
-    pthread_mutex_unlock(&ZONE_MEM_MUTEX);
+    pthread_rwlock_unlock(&ZONE_MEM_LOCK);
     log_error("can't find zone mem index for zonex_ipa = 0x%" PRIxPTR, ipa);
     return NULL;
 }
@@ -74,29 +74,22 @@ static int find_zone_memory_region_locked(uint32_t zone_id,
 int virtio_mmap_zone_memory(const VirtioZoneConfig *cfg) {
     for (size_t i = 0; i < cfg->memory_region_num; i++) {
         const VirtioMemoryRegionConfig *mem = &cfg->memory_regions[i];
-        pthread_mutex_lock(&ZONE_MEM_MUTEX);
+        pthread_rwlock_wrlock(&ZONE_MEM_LOCK);
         int found = find_zone_memory_region_locked(cfg->zone_id, mem);
         if (found >= 0) {
-            pthread_mutex_unlock(&ZONE_MEM_MUTEX);
+            pthread_rwlock_unlock(&ZONE_MEM_LOCK);
             continue;
         }
         if (found == -2 || mem->size == 0 ||
             zone_mem[cfg->zone_id].num_regions >= CONFIG_MAX_MEMORY_REGIONS) {
-            pthread_mutex_unlock(&ZONE_MEM_MUTEX);
+            pthread_rwlock_unlock(&ZONE_MEM_LOCK);
             return -1;
         }
         size_t slot = zone_mem[cfg->zone_id].num_regions;
-        pthread_mutex_unlock(&ZONE_MEM_MUTEX);
-
         void *virt_addr = mmap(NULL, mem->size, PROT_READ | PROT_WRITE,
                                MAP_SHARED, ko_fd, (off_t)mem->zone0_ipa);
-        if (virt_addr == MAP_FAILED)
-            return -1;
-
-        pthread_mutex_lock(&ZONE_MEM_MUTEX);
-        if (slot != zone_mem[cfg->zone_id].num_regions) {
-            pthread_mutex_unlock(&ZONE_MEM_MUTEX);
-            munmap(virt_addr, mem->size);
+        if (virt_addr == MAP_FAILED) {
+            pthread_rwlock_unlock(&ZONE_MEM_LOCK);
             return -1;
         }
         zone_mem[cfg->zone_id].regions[slot] = (struct zone_mem_region){
@@ -106,7 +99,7 @@ int virtio_mmap_zone_memory(const VirtioZoneConfig *cfg) {
             .mem_size = mem->size,
         };
         zone_mem[cfg->zone_id].num_regions++;
-        pthread_mutex_unlock(&ZONE_MEM_MUTEX);
+        pthread_rwlock_unlock(&ZONE_MEM_LOCK);
     }
     return 0;
 }
@@ -117,7 +110,7 @@ size_t virtio_unmap_zone_memory(uint32_t zone_id) {
     if (zone_id >= MAX_ZONES)
         return 0;
 
-    pthread_mutex_lock(&ZONE_MEM_MUTEX);
+    pthread_rwlock_wrlock(&ZONE_MEM_LOCK);
     struct zone_mem *z = &zone_mem[zone_id];
     for (size_t i = 0; i < z->num_regions; i++) {
         if (z->regions[i].mem_size != 0) {
@@ -126,12 +119,12 @@ size_t virtio_unmap_zone_memory(uint32_t zone_id) {
         }
     }
     memset(z, 0, sizeof(*z));
-    pthread_mutex_unlock(&ZONE_MEM_MUTEX);
+    pthread_rwlock_unlock(&ZONE_MEM_LOCK);
     return unmapped;
 }
 
 void virtio_unmap_all_memory(void) {
-    pthread_mutex_lock(&ZONE_MEM_MUTEX);
+    pthread_rwlock_wrlock(&ZONE_MEM_LOCK);
     for (int i = 0; i < MAX_ZONES; i++) {
         struct zone_mem *z = &zone_mem[i];
         for (size_t j = 0; j < z->num_regions; j++)
@@ -139,5 +132,5 @@ void virtio_unmap_all_memory(void) {
                 munmap((void *)z->regions[j].virt_addr, z->regions[j].mem_size);
         memset(z, 0, sizeof(*z));
     }
-    pthread_mutex_unlock(&ZONE_MEM_MUTEX);
+    pthread_rwlock_unlock(&ZONE_MEM_LOCK);
 }

@@ -155,7 +155,7 @@ impl Zone {
             panic!("VirtualPLIC for Zone {} already exists!", self.id());
         }
         let vplic = vplic::VirtualPLIC::new(
-            config.arch_config.plic_base,
+            config.arch_config.plic_base as usize,
             BOARD_PLIC_INTERRUPTS_NUM,
             self.cpu_set().iter().collect::<Vec<_>>(),
         );
@@ -263,7 +263,11 @@ impl Zone {
         if arch.plic_base == 0 {
             panic!("vplic_mmio_init: plic_base is null");
         }
-        self.write()
-            .mmio_region_register(arch.plic_base, arch.plic_size, vplic_handler, 0);
+        self.write().mmio_region_register(
+            arch.plic_base as usize,
+            arch.plic_size as usize,
+            vplic_handler,
+            0,
+        );
     }
 }

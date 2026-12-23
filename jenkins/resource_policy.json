@@ -12,10 +12,10 @@
         "x86_64/qemu"
     ],
     "pilot_profile": {
-        "name": "pilot-2x2",
-        "slots": 2,
+        "name": "pilot-3x2",
+        "slots": 3,
         "cargo_jobs": 2,
-        "min_start_available_mib": 11264
+        "min_start_available_mib": 10240
     },
     "validated_profiles": []
 }

@@ -109,9 +109,9 @@ impl ArchCpu {
         // when building for that version.
         #[cfg(not(hypervisor_v0_6))]
         {
-            #[cfg(any(isa_sstc, isa_svpbmt, isa_cmo))]
+            #[cfg(any(isa_sstc, isa_svpbmt, isa_svadu, isa_cmo))]
             let mut henvcfg = 0;
-            #[cfg(not(any(isa_sstc, isa_svpbmt, isa_cmo)))]
+            #[cfg(not(any(isa_sstc, isa_svpbmt, isa_svadu, isa_cmo)))]
             let henvcfg = 0;
             #[cfg(isa_sstc)]
             {
@@ -125,6 +125,12 @@ impl ArchCpu {
             #[cfg(isa_svpbmt)]
             {
                 henvcfg |= HENVCFG_PBMTE;
+            }
+            #[cfg(isa_svadu)]
+            {
+                // MENVCFG.ADUE gates the guest's HENVCFG.ADUE setting.
+                super::sbi::enable_pte_ad_updates();
+                henvcfg |= HENVCFG_ADUE;
             }
             #[cfg(isa_cmo)]
             {
@@ -219,11 +225,14 @@ impl ArchCpu {
     }
 
     pub fn idle(&mut self) -> ! {
+        self.idle_with(|| {})
+    }
+
+    pub fn idle_with(&mut self, on_stopped: impl FnOnce()) -> ! {
         extern "C" {
             fn vcpu_arch_entry() -> !;
         }
         assert!(this_cpu_id() == self.cpuid);
-        this_cpu_data().vcpu.state.store(VcpuState::Stopped);
 
         PARKING_MEMORY_SET.call_once(|| {
             let parking_code: [u8; 8] = [0x73, 0x00, 0x50, 0x10, 0x6F, 0xF0, 0xDF, 0xFF]; // 1: wfi; b 1b
@@ -252,11 +261,10 @@ impl ArchCpu {
             this_cpu_data().dtb_ipa, // a1
         );
         self.reset_interrupt();
-        unsafe {
-            PARKING_MEMORY_SET.get().unwrap().activate();
-            vcpu_arch_entry();
-        }
-        // info!("CPU{} sleep...", self.cpuid);
+        unsafe { PARKING_MEMORY_SET.get().unwrap().activate() };
+        this_cpu_data().vcpu.state.store(VcpuState::Stopped);
+        on_stopped();
+        unsafe { vcpu_arch_entry() }
         // info!("CPU{:#x?}", self);
         // unsafe {
         //     core::arch::asm!("wfi");

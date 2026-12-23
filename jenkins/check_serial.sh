@@ -3,6 +3,7 @@
 # Usage: check_serial.sh <pts_dev> <log_file> [timeout_sec] [command...]
 
 set -eu
+export LC_ALL=C
 
 pts_dev=${1:?pts device required}
 log_file=${2:?log file required}
@@ -32,7 +33,8 @@ while [ "$(date +%s)" -lt "$deadline" ]; do
     if has_console_ready; then
         break
     fi
-    sleep 0.2
+    # Some board images abort in libc when sleep parses a decimal argument.
+    sleep 1
 done
 
 if ! has_console_ready; then

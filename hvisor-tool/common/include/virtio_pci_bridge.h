@@ -5,7 +5,6 @@
 #include <linux/ioctl.h>
 #include <linux/types.h>
 
-#define HVISOR_HC_VIRTIO_PCI 7
 #define VIRTIO_PCI_BRIDGE_SIZE 4096
 #define MAX_VQ 16
 #define MAX_VIRTPCI_DEV 8
