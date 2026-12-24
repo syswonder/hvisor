@@ -104,8 +104,6 @@ pub fn reg_range(base: usize, n: usize, size: usize) -> core::ops::Range<usize> 
     base..(base + n * size)
 }
 
-pub(crate) static GICD_LOCK: spin::Mutex<()> = spin::Mutex::new(());
-
 // Restricts a GICD access to the interrupts the zone owns. Supports word,
 // half-word and byte accesses.
 fn restrict_bitmask_access(

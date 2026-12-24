@@ -18,7 +18,9 @@
 
 use core::ptr::{read_volatile, write_volatile};
 
+use crate::device::irqchip::gic::restrict_bitmask_access;
 use crate::device::irqchip::SpiId;
+use crate::error::HvResult;
 use crate::memory::{mmio_perform_access, MMIOAccess};
 use spin::Mutex;
 
@@ -74,10 +76,6 @@ impl Gicd {
         self.base
     }
 
-    pub(crate) fn lock(&self) -> &Mutex<()> {
-        &self.lock
-    }
-
     fn read(&self, offset: usize) -> u32 {
         unsafe { read_volatile((self.base + offset) as *const u32) }
     }
@@ -105,6 +103,25 @@ impl Gicd {
 
     pub(crate) fn set_ispender(&self, index: usize, value: u32) {
         self.write(GICD_ISPENDR + index * 4, value);
+    }
+
+    /// Perform a zone-masked guest access to this distributor. The GICD lock
+    /// is taken internally only for the read-modify-write path.
+    pub(crate) fn access_masked(
+        &self,
+        mmio: &mut MMIOAccess,
+        reg_index: usize,
+        bits_per_irq: usize,
+        is_poke: bool,
+    ) -> HvResult {
+        restrict_bitmask_access(
+            mmio,
+            reg_index,
+            bits_per_irq,
+            is_poke,
+            self.base,
+            &self.lock,
+        )
     }
 
     /// Clear enable bits for a word of interrupts with W1C semantics.

@@ -17,7 +17,6 @@ use super::lpi::pt_pintids_by_vintid;
 use super::lr::{clear_guest_sgi, lr_pending_sgi_mask};
 use super::CPU_UNUSED_GICR_BASE;
 use crate::arch::GuestEdge;
-use crate::device::irqchip::gic::restrict_bitmask_access;
 #[cfg(all(dwc_pcie, dwc_msi))]
 use crate::device::irqchip::Phys;
 use crate::device::irqchip::{
@@ -331,7 +330,6 @@ fn vgicv3_dist_misc_access(mmio: &mut MMIOAccess) -> HvResult {
 pub fn vgicv3_dist_handler(mmio: &mut MMIOAccess, _arg: usize) -> HvResult {
     trace!("gicd mmio = {:#x?}", mmio);
     let gicd_dev = super::gicd_ref();
-    let gicd_base = gicd_dev.base();
     let reg = mmio.address;
 
     match reg {
@@ -362,22 +360,17 @@ pub fn vgicv3_dist_handler(mmio: &mut MMIOAccess, _arg: usize) -> HvResult {
             || reg_range(GICD_ICACTIVER, 32, 4).contains(&reg)
             || reg_range(GICD_ISACTIVER, 32, 4).contains(&reg) =>
         {
-            restrict_bitmask_access(mmio, (reg & 0x7f) / 4, 1, true, gicd_base, gicd_dev.lock())
+            gicd_dev.access_masked(mmio, (reg & 0x7f) / 4, 1, true)
         }
         reg if reg_range(GICD_IGROUPR, 32, 4).contains(&reg) => {
-            restrict_bitmask_access(mmio, (reg & 0x7f) / 4, 1, false, gicd_base, gicd_dev.lock())
+            gicd_dev.access_masked(mmio, (reg & 0x7f) / 4, 1, false)
         }
         reg if reg_range(GICD_ICFGR, 64, 4).contains(&reg) => {
-            restrict_bitmask_access(mmio, (reg & 0xff) / 4, 2, false, gicd_base, gicd_dev.lock())
+            gicd_dev.access_masked(mmio, (reg & 0xff) / 4, 2, false)
         }
-        reg if reg_range(GICD_IPRIORITYR, 255, 4).contains(&reg) => restrict_bitmask_access(
-            mmio,
-            (reg & 0x3ff) / 4,
-            8,
-            false,
-            gicd_base,
-            gicd_dev.lock(),
-        ),
+        reg if reg_range(GICD_IPRIORITYR, 255, 4).contains(&reg) => {
+            gicd_dev.access_masked(mmio, (reg & 0x3ff) / 4, 8, false)
+        }
         reg if reg_range(GICD_IGRPMODR, 32, 4).contains(&reg) => {
             // GICD_IGRPMODR is not supported in hvisor because it is used for secure state.
             warn!(

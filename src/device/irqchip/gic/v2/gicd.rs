@@ -18,7 +18,7 @@
 use crate::device::irqchip::gic::v2::gic_ref::GicRef;
 use crate::device::irqchip::gic::v2::GICV2;
 use crate::device::irqchip::{SGIS_NUM, SPI_BASE};
-use spin::Once;
+use spin::{Mutex, Once};
 use tock_registers::interfaces::{Readable, Writeable};
 use tock_registers::register_structs;
 use tock_registers::registers::{ReadOnly, ReadWrite};
@@ -96,6 +96,8 @@ unsafe impl Sync for GicDistributor {}
 
 // GICD is globally unique.
 pub static GICD: Once<GicRef<GicDistributor>> = Once::new();
+// GICv2 still uses its typed global distributor; the v3 Gicd object owns its lock.
+pub(crate) static GICD_LOCK: Mutex<()> = Mutex::new(());
 
 pub fn gicd_init(gicd_base: usize) {
     GICD.call_once(|| unsafe { GicRef::new(gicd_base as *const GicDistributor) });
