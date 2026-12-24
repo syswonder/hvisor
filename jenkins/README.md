@@ -13,7 +13,7 @@ workspace and publishes its existing BID check and logs. The Asterinas test
 variant uses the same hvisor compile target as `x86_64/qemu` and runs its own
 integration tests. Adding an integration variant requires a defconfig for
 its effective `arch/board` target. Keep
-`resource_policy.json` priority entries within the enabled tests.
+`resource_policy.json` priority entries within the configured tests.
 
 A QEMU test can select its image preparation with `tests.prepare_method` in
 `ci.yaml`. The default `mount` uses `prepare.sh` to populate the mounted
@@ -44,16 +44,19 @@ flowchart TD
     SLOT -->|Wait| SLOT
     SLOT -->|Admit a BID| WS[Isolated cell workspace]
     WS --> BUILD[Kconfig, DTB as needed, release build]
-    BUILD --> TOOL[Build in-tree hvisor-tool and driver]
+    BUILD -->|SEAWAY| FIT[Package and verify the PR FIT]
+    FIT --> LEASE[Acquire board resources]
+    BUILD -->|Other targets| TOOL[Build in-tree hvisor-tool and driver]
     TOOL --> MODE{Test mode}
     MODE -->|QEMU| QEMU[Prepare rootfs and run ci_runner]
-    MODE -->|Board| LEASE[Acquire board resources]
-    LEASE --> BOARD[TFTP, U-Boot, Zone0, network and Zone1]
+    MODE -->|Board| LEASE
+    LEASE --> BOARD[Boot via U-Boot and run configured board cases]
     QEMU --> LOG[Archive cell result]
     BOARD --> OFF[Close serial, power off and release resources]
     OFF --> LOG
     BUILD -. Failure .-> LOG
     TOOL -. Failure .-> LOG
+    FIT -. Failure .-> LOG
     LOG --> CHECK[Publish independent BID check and release slot]
     CHECK --> MORE{More BIDs?}
     MORE -->|Yes| SLOT
@@ -71,7 +74,11 @@ flowchart TD
 The board runner takes host-wide file locks under `/run/lock/hvisor-ci`
 before writing TFTP files, opening the console or using the relay. The lease
 covers the board identity, resolved console device, relay channel and shared
-deploy directories through serial close and power-off. The per-pulse relay
+deploy directories through serial close and power-off. The board runner
+checks ownership for consoles and relay channels listed under
+`boards` in `ci.yaml`. A job using another serial alias for a reserved
+relay channel still needs the registered board ID and an allowed BID.
+The per-pulse relay
 lock still serializes port I/O across different channels.
 
 Workers claim their integration slot first. They acquire lease resources in
@@ -79,6 +86,56 @@ sorted order with a shared five-minute wait limit. Lease holders do not
 claim slots or other board leases. SIGTERM and SIGINT unwind the board
 runner and release acquired locks. File locks also close when their process
 exits. Concurrent jobs on the same host must use the same lease directory.
+
+## SEAWAY RK3588 Zone 0
+
+`aarch64/rk3588-seaway` builds the checkout for `aarch64/rk3588`. This
+job runs `zone0_start` and `login` only. It needs the Rust LLVM tools,
+`u-boot-tools`, `device-tree-compiler`, `fuser` and the board wiring in
+`ci.yaml`. CH3 powers SEAWAY and the Phytium-Pi Jenkins entry is
+commented out. Close any interactive serial session before using CH3.
+
+The SEAWAY entry in `boards` currently sets `power_cycle_allowed: false`.
+The integration queue skips its board job and the runner rejects both
+FIT jobs before issuing relay commands. The original firmware reports
+`boot mode: recovery (misc)`. Its pending `--wipe_all` request can
+format userdata if recovery starts after an interrupted test. Verify a
+safe boot path and retire any older Jenkins jobs that still target
+CH3 before allowing power cycles. After the runner interrupts autoboot,
+it stops if U-Boot reports recovery mode.
+
+The node stores the NJ V10 kernel and DTB at `zone0_image` and
+`zone0_dtb`. To provision another node, verify the original board FIT
+against `local_fit.sha256`, extract the two files in a private directory
+and install them at the configured paths with read access for Jenkins.
+
+```bash
+dumpimage -T flat_dt -p 0 -o Image fitImage
+dumpimage -T flat_dt -p 1 -o root.dtb fitImage
+sha256sum Image root.dtb
+```
+
+`rk3588_fit.py` checks both SHA-256 pins and the hvisor memory reservation.
+It extracts the raw payload from the release ELF, bundles it with Linux
+and a copy of the DTB, then compares all three extracted FIT components
+with their inputs. Only the copy gets the build marker and the disabled
+ITS, PCIe and GPU nodes listed in `tftp_fit.disable_nodes`. The stock
+device tree exposes MMIO outside the current Zone 0 mapping.
+
+Under the lease, the runner serves the FIT in a temporary subdirectory
+of `tftp_dir`, directly below the TFTP root. On this NJ V10, U-Boot
+selects GMAC0 (`ethernet@fe1b0000`, Linux `eth1`) but uses the wrong PHY
+reset pin. The runner checks the GPIO configuration and releases GPIO1_A6
+with masked, volatile writes. It uses RAM only for the FIT and leaves the
+saved U-Boot environment intact.
+
+A failed transfer, byte count or CRC32 check stops the run before
+extraction. Compare `logs/rk3588-fit.json` and
+`logs/aarch64__rk3588-seaway.log` to trace the checkout SHA, hvisor
+digest and unique marker through U-Boot and the live Zone 0 device tree.
+For a manual check of the preinstalled FIT, run
+`sudo -E python3 jenkins/ci_runner.py --bid aarch64/rk3588-seaway-smoke`
+on the node. This diagnostic stays outside the integration queue.
 
 ## QEMU GICv3 images
 
@@ -119,7 +176,7 @@ configured integration jobs automatically.
 * For each candidate record total build duration, minimum effective available
   memory (at least 3 GiB targeted), swap activity, service identity/restarts,
   kernel OOM evidence, and all integration results. The four QEMU paths and
-  Phytium-Pi board cases must pass along with linter and license checker.
+  enabled board cases must pass along with linter and license checker.
   Confirm the final profile with two complete successful builds.
 * Enter only measured, reviewed profiles into `validated_profiles`, for example:
 

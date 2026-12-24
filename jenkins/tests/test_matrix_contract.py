@@ -7,9 +7,8 @@ from ci_resources import load_policy
 from ci_scheduler import order_bids
 from discover_platforms import discover
 
-
 ROOT = Path(__file__).resolve().parents[2]
-SEAWAY_BID = "aarch64/rk3588-seaway-smoke"
+SEAWAY_BID = "aarch64/rk3588-seaway"
 EXPECTED_TESTS = {
     SEAWAY_BID,
     "aarch64/qemu-gicv3",
@@ -53,15 +52,26 @@ class MatrixContractTests(unittest.TestCase):
         self.assertIn("publishGithubCheckInProgress('license-checker')", text)
         self.assertIn("Build in-tree hvisor-tool", text)
 
-    def test_seaway_smoke_uses_preinstalled_fit_and_reused_relay(self):
+    def test_seaway_is_registered_and_held_for_maintenance(self):
         ci_config = {entry["bid"]: entry for entry in load_ci()["bids"]}
         entry = ci_config[SEAWAY_BID]
-        self.assertNotIn("build_args", entry)
+        self.assertEqual(entry["platform_board"], "rk3588")
+        self.assertIn("aarch64/rk3588", [item["bid"] for item in discover()])
+        smoke = ci_config[SEAWAY_BID + "-smoke"]["tests"]
+        self.assertIs(smoke["enabled"], False)
+        self.assertEqual(smoke["boot_source"], "local_fit")
+        for key in ("power_serial", "power_channel", "serial"):
+            self.assertEqual(smoke[key], entry["tests"][key])
         self.assertIs(entry["tests"]["enabled"], True)
-        self.assertIs(ci_config["aarch64/phytium-pi"]["tests"]["enabled"], False)
+        self.assertNotIn("aarch64/phytium-pi", ci_config)
+        board = load_ci()["boards"]["rk3588-seaway"]
+        self.assertIs(board["power_cycle_allowed"], False)
+        self.assertEqual(board["allowed_bids"], [SEAWAY_BID, SEAWAY_BID + "-smoke"])
+        self.assertEqual(smoke["board_id"], entry["tests"]["board_id"])
+        self.assertEqual(board["power_serial"], entry["tests"]["power_serial"])
         self.assertEqual(entry["tests"]["power_channel"], 3)
         self.assertEqual(entry["tests"]["mode"], "board")
-        self.assertEqual(entry["tests"]["boot_source"], "local_fit")
+        self.assertEqual(entry["tests"]["boot_source"], "tftp_fit")
         self.assertEqual(entry["tests"]["cases"], ["zone0_start", "login"])
 
 

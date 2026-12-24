@@ -28,7 +28,7 @@ JENKINS_DIR = Path(__file__).resolve().parents[1]
 def matrix_bids():
     # Exercise the rolling queue with compile targets and integration-only BIDs.
     compile_bids = [item["bid"] for item in discover()]
-    return [*compile_bids, "x86_64/qemu_asterinas", "aarch64/rk3588-seaway-smoke"]
+    return [*compile_bids, "x86_64/qemu_asterinas", "aarch64/rk3588-seaway"]
 
 
 def make_state():
@@ -52,7 +52,7 @@ class QueueTests(unittest.TestCase):
         state = make_state()
         a = claim_next(state, "slot-1", 13000, 0)["bid"]
         b = claim_next(state, "slot-2", 13000, 1)["bid"]
-        self.assertEqual(a, "aarch64/rk3588-seaway-smoke")
+        self.assertEqual(a, "aarch64/rk3588-seaway")
         self.assertEqual(b, "x86_64/qemu_asterinas")
         # An ordinary failure frees one slot while the long second test runs.
         complete_bid(state, "slot-1", a, "FAILURE", 5)

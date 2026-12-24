@@ -188,7 +188,7 @@ def compileMatrixCell() {
     def board = platformBoard(env.BID, bidCfg?.platform_board?.toString() ?: '')
     echo "Compile hvisor [BID=${env.BID}, ARCH=${arch}, BOARD=${board}]"
     sh kconfigSetupShell(arch, board)
-    if (arch != 'x86_64') {
+    if (arch != 'x86_64' && bidCfg.tests?.boot_source != 'tftp_fit') {
         sh """
             ${toolchainPathShell()}
             make dtb ARCH=${arch} BOARD=${board} BID=
@@ -317,11 +317,20 @@ def runMatrixCell(String bid, Map profile) {
                     stage("${bid} / Compile") {
                         compileMatrixCell()
                     }
-                    stage("${bid} / Build hvisor-tool") {
-                        buildMatrixTool()
-                    }
-                    stage("${bid} / Prepare test") {
-                        prepareMatrixTest()
+                    if (bidCfg.tests.boot_source == 'tftp_fit') {
+                        stage("${bid} / Package FIT") {
+                            sh """
+                                ${toolchainPathShell()}
+                                python3 jenkins/rk3588_fit.py --bid "${bid}" --commit "\$(git rev-parse HEAD)"
+                            """
+                        }
+                    } else {
+                        stage("${bid} / Build hvisor-tool") {
+                            buildMatrixTool()
+                        }
+                        stage("${bid} / Prepare test") {
+                            prepareMatrixTest()
+                        }
                     }
                 }
                 stage("${bid} / Run test cases") {
@@ -419,24 +428,31 @@ def runMatrixWorker(String worker, String stateFile, Map setup) {
     }
 }
 
+def enabledIntegrationEntries(ci) {
+    return ci.bids.findAll { entry ->
+        def tests = entry?.tests
+        def boardId = tests?.board_id
+        tests != null && tests.enabled != false &&
+            (!boardId || ci.boards?.get(boardId)?.power_cycle_allowed == true)
+    }
+}
+
 def runBoundedMatrix() {
     def compileBids = sh(
         returnStdout: true,
         script: 'python3 jenkins/discover_platforms.py --format lines',
     ).readLines()
     def bids = []
-    for (def entry : loadCiYaml().bids) {
-        if (entry?.tests != null && entry.tests.enabled != false) {
-            def bid = (entry.bid ?: '').toString().trim()
-            if (entry.tests.boot_source != 'local_fit') {
-                def arch = parseBid(bid).arch
-                def board = platformBoard(bid, entry.platform_board?.toString() ?: '')
-                if (!compileBids.contains("${arch}/${board}".toString())) {
-                    error("jenkins/ci.yaml BID ${bid} maps to ${arch}/${board}, missing platform defconfig")
-                }
+    for (def entry : enabledIntegrationEntries(loadCiYaml())) {
+        def bid = (entry.bid ?: '').toString().trim()
+        if (entry.tests.boot_source != 'local_fit') {
+            def arch = parseBid(bid).arch
+            def board = platformBoard(bid, entry.platform_board?.toString() ?: '')
+            if (!compileBids.contains("${arch}/${board}".toString())) {
+                error("jenkins/ci.yaml BID ${bid} maps to ${arch}/${board}, missing platform defconfig")
             }
-            bids.add(bid)
         }
+        bids.add(bid)
     }
 
     String resourceDir = ciResourceDir()

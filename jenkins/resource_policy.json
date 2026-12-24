@@ -5,7 +5,7 @@
     "wait_timeout_seconds": 300,
     "poll_seconds": 5,
     "priority_bids": [
-        "aarch64/rk3588-seaway-smoke",
+        "aarch64/rk3588-seaway",
         "x86_64/qemu_asterinas",
         "aarch64/qemu-gicv3",
         "riscv64/qemu-plic",
