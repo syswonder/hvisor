@@ -113,10 +113,6 @@ impl Gicd {
         }
     }
 
-    pub(crate) fn base(&self) -> usize {
-        self.base
-    }
-
     pub(crate) fn access_masked(
         &self,
         mmio: &mut MMIOAccess,

@@ -39,7 +39,7 @@ use crate::device::irqchip::{
     PPI_BASE, PPI_COUNT,
 };
 use crate::error::HvResult;
-use crate::memory::{mmio_perform_access, MMIOAccess, MemFlags, MemoryRegion};
+use crate::memory::{MMIOAccess, MemFlags, MemoryRegion};
 use crate::zone::Zone;
 use bit_field::BitField;
 use core::sync::atomic::Ordering;
@@ -144,7 +144,7 @@ impl Zone {
 }
 
 // general GIC Distributor register access.
-fn vgicv2_dist_misc_access(mmio: &mut MMIOAccess, gicd_base: usize) -> HvResult {
+fn vgicv2_dist_misc_access(mmio: &mut MMIOAccess) -> HvResult {
     let reg = mmio.address;
     if reg == GICD_CTRL_REG_OFFSET
         || reg == GICD_TYPER_REG_OFFSET
@@ -158,7 +158,7 @@ fn vgicv2_dist_misc_access(mmio: &mut MMIOAccess, gicd_base: usize) -> HvResult 
     {
         if !mmio.is_write {
             // ignore write
-            mmio_perform_access(gicd_base, mmio);
+            GICD.get().unwrap().access(mmio);
         }
     } else {
         todo!()
@@ -185,7 +185,6 @@ pub fn set_sgi_irq(sgi: Phys<SgiId>, target_list: usize, routing_mode: usize) {
 // Handle GIC Distributor register accesses.
 pub fn vgicv2_dist_handler(mmio: &mut MMIOAccess, _arg: usize) -> HvResult {
     let gicd = GICD.get().unwrap();
-    let gicd_base = gicd.base();
     let reg = mmio.address;
 
     match reg {
@@ -201,10 +200,10 @@ pub fn vgicv2_dist_handler(mmio: &mut MMIOAccess, _arg: usize) -> HvResult {
             Ok(())
         }
         reg if reg_range(GICD_ISPENDR_REG_OFFSET, 1, GICV2_REG_WIDTH).contains(&reg) => {
-            handle_gicd_ispendr_access(mmio, gicd_base)
+            handle_gicd_ispendr_access(mmio)
         }
         reg if reg_range(GICD_ICPENDR_REG_OFFSET, 1, GICV2_REG_WIDTH).contains(&reg) => {
-            handle_gicd_icpendr_access(mmio, gicd_base)
+            handle_gicd_icpendr_access(mmio)
         }
         reg if reg_range(
             GICD_CPENDSGIR_REG_OFFSET,
@@ -287,23 +286,19 @@ pub fn vgicv2_dist_handler(mmio: &mut MMIOAccess, _arg: usize) -> HvResult {
         {
             gicd.access_masked(mmio, (reg & 0x3ff) / 4, 8, false)
         }
-        _ => vgicv2_dist_misc_access(mmio, gicd_base),
+        _ => vgicv2_dist_misc_access(mmio),
     }
 }
 
-fn handle_gicd_ispendr_access(mmio: &mut MMIOAccess, gicd_base: usize) -> HvResult {
-    handle_gicd_intid_pending_access(mmio, false, gicd_base)
+fn handle_gicd_ispendr_access(mmio: &mut MMIOAccess) -> HvResult {
+    handle_gicd_intid_pending_access(mmio, false)
 }
 
-fn handle_gicd_icpendr_access(mmio: &mut MMIOAccess, gicd_base: usize) -> HvResult {
-    handle_gicd_intid_pending_access(mmio, true, gicd_base)
+fn handle_gicd_icpendr_access(mmio: &mut MMIOAccess) -> HvResult {
+    handle_gicd_intid_pending_access(mmio, true)
 }
 
-fn handle_gicd_intid_pending_access(
-    mmio: &mut MMIOAccess,
-    is_clear: bool,
-    gicd_base: usize,
-) -> HvResult {
+fn handle_gicd_intid_pending_access(mmio: &mut MMIOAccess, is_clear: bool) -> HvResult {
     // GICD_ISPENDR0/ICPENDR0 only support aligned 32-bit accesses.
     if mmio.size != GICV2_REG_WIDTH || mmio.address % GICV2_REG_WIDTH != 0 {
         return ignore_unsupported_gicd_access(mmio);
@@ -330,10 +325,10 @@ fn handle_gicd_intid_pending_access(
         // Forward only the physical PPI bits owned by this zone.
         reg.set_sgis(0);
         mmio.value = (reg.raw() & zone_owned_ppi_mask()) as usize;
-        mmio_perform_access(gicd_base, mmio);
+        GICD.get().unwrap().access(mmio);
         return Ok(());
     }
-    mmio_perform_access(gicd_base, mmio);
+    GICD.get().unwrap().access(mmio);
     let mut sgi_pending = read_pending_sgi_lr_summary().pending_mask;
     for sgi in Virt::<SgiId>::all() {
         if read_guest_sgi_source_mask(target_cpu, sgi, 0) != 0 {
