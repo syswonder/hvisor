@@ -20,9 +20,15 @@
 use crate::arch::aarch64::sysreg::{read_sysreg, write_sysreg};
 use crate::device::irqchip::{IntId, PIntId};
 
+const ICC_CTLR_EOIMODE: u64 = 1 << 1;
+const ICC_IGRPEN1_ENABLE: u64 = 1 << 0;
+
 pub(crate) struct Icc;
 
 impl Icc {
+    /// Initial physical priority mask used by hvisor.
+    pub(crate) const DEFAULT_PRIORITY_MASK: u64 = 0xf0;
+
     /// Read ICC_IAR1_EL1 and classify the returned INTID.
     ///
     /// `None` is the spurious interrupt 1023. `Some(Err(raw))` is an INTID that
@@ -50,20 +56,22 @@ impl Icc {
         write_sysreg!(icc_dir_el1, id.raw() as u64);
     }
 
-    pub(crate) fn pmr() -> u64 {
+    pub(crate) fn priority_mask() -> u64 {
         read_sysreg!(icc_pmr_el1)
     }
 
-    pub(crate) fn set_ctlr(value: u64) {
-        write_sysreg!(icc_ctlr_el1, value);
-    }
-
-    pub(crate) fn set_pmr(value: u64) {
+    pub(crate) fn set_priority_mask(value: u64) {
         write_sysreg!(icc_pmr_el1, value);
     }
 
-    pub(crate) fn set_igrpen1(value: u64) {
-        write_sysreg!(icc_igrpen1_el1, value);
+    /// Initialize ICC_CTLR_EL1 with EOImode=1: ICC_EOIR1_EL1 only drops
+    /// priority and ICC_DIR_EL1 performs the actual deactivation.
+    pub(crate) fn enable_eoi_split() {
+        write_sysreg!(icc_ctlr_el1, ICC_CTLR_EOIMODE);
+    }
+
+    pub(crate) fn enable_group1() {
+        write_sysreg!(icc_igrpen1_el1, ICC_IGRPEN1_ENABLE);
     }
 
     /// Write the already-encoded ICC_SGI1R_EL1 target/SGI value.

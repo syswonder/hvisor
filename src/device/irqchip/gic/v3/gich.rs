@@ -18,7 +18,9 @@ use crate::arch::aarch64::sysreg::{read_sysreg, write_sysreg};
 use crate::device::irqchip::{HwIntId, Injection, IntId, Phys, VIntId};
 use bit_field::BitField;
 
-pub const ICH_HCR_UIE: u64 = 1 << 1;
+const ICH_HCR_EN: u64 = 1 << 0;
+const ICH_HCR_UIE: u64 = 1 << 1;
+const ICH_VMCR_VENG1: u64 = 1 << 1;
 
 /// GICv3 hypervisor interface (ICH_*_EL2) system-register access.
 ///
@@ -28,19 +30,19 @@ pub const ICH_HCR_UIE: u64 = 1 << 1;
 pub(crate) struct Ich;
 
 impl Ich {
-    pub(crate) fn hcr() -> u64 {
+    fn hcr() -> u64 {
         read_sysreg!(ich_hcr_el2)
     }
 
-    pub(crate) fn set_hcr(value: u64) {
+    fn set_hcr(value: u64) {
         write_sysreg!(ich_hcr_el2, value);
     }
 
-    pub(crate) fn vtr() -> u64 {
+    fn vtr() -> u64 {
         read_sysreg!(ich_vtr_el2)
     }
 
-    pub(crate) fn set_vmcr(value: u64) {
+    fn set_vmcr(value: u64) {
         write_sysreg!(ich_vmcr_el2, value);
     }
 
@@ -48,8 +50,49 @@ impl Ich {
         read_sysreg!(ich_elrsr_el2)
     }
 
-    /// Write the Group 1 active-priority register `index` (0..=3).
-    pub(crate) fn set_ap1r(index: usize, value: u64) {
+    pub(crate) fn num_priority_bits() -> usize {
+        ((Self::vtr() >> 29) + 1) as usize
+    }
+
+    /// Initialize ICH_HCR_EL2 with En=1 and the other bits cleared.
+    pub(crate) fn enable_virtual_cpu_interface() {
+        Self::set_hcr(ICH_HCR_EN);
+    }
+
+    /// Enable/disable the underflow maintenance interrupt (ICH_HCR_EL2.UIE),
+    /// preserving the other ICH_HCR_EL2 fields.
+    pub(crate) fn set_underflow_interrupt(enabled: bool) {
+        let mut hcr = Self::hcr();
+        if enabled {
+            hcr |= ICH_HCR_UIE;
+        } else {
+            hcr &= !ICH_HCR_UIE;
+        }
+        Self::set_hcr(hcr);
+    }
+
+    /// Program ICH_VMCR_EL2.VPMR from the physical PMR and enable virtual
+    /// Group 1 interrupts.
+    pub(crate) fn set_vmcr_from_priority_mask(priority_mask: u64) {
+        let vmcr = ((priority_mask & 0xff) << 24) | ICH_VMCR_VENG1;
+        Self::set_vmcr(vmcr);
+    }
+
+    /// Clear the implemented Group 1 active-priority registers.
+    pub(crate) fn clear_active_priorities(num_priority_bits: usize) {
+        if num_priority_bits >= 5 {
+            Self::set_ap1r(0, 0);
+        }
+        if num_priority_bits >= 6 {
+            Self::set_ap1r(1, 0);
+        }
+        if num_priority_bits > 6 {
+            Self::set_ap1r(2, 0);
+            Self::set_ap1r(3, 0);
+        }
+    }
+
+    fn set_ap1r(index: usize, value: u64) {
         match index {
             0 => write_sysreg!(ICH_AP1R0_EL2, value),
             1 => write_sysreg!(ICH_AP1R1_EL2, value),

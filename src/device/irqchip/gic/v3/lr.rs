@@ -21,7 +21,7 @@
 // `pending_msi_pt`. TODO: virtio-pci LPIs still use the per-pCPU
 // `PENDING_VIRQS`; latch them in a per-vCPU `pending_msi_virt` instead.
 use super::gicd::GICD_ICACTIVER;
-use super::gich::{list_regs_num, write_lr, Ich, IchLr, ICH_HCR_UIE};
+use super::gich::{list_regs_num, write_lr, Ich, IchLr};
 use super::gicr::{GICR_ICACTIVER, GICR_SGI_BASE};
 use super::lpi::{pt_target_by_pintid, pt_target_by_slot};
 use super::pending::PENDING_VIRQS;
@@ -286,12 +286,5 @@ fn has_pending_maintenance_work() -> bool {
 // Enable or disable an underflow maintenance interrupt.
 fn enable_maintenance_interrupt(is_enable: bool) {
     trace!("enable_maintenance_interrupt, is_enable is {}", is_enable);
-    let mut hcr = Ich::hcr();
-    trace!("hcr is {}", hcr);
-    if is_enable {
-        hcr |= ICH_HCR_UIE;
-    } else {
-        hcr &= !ICH_HCR_UIE;
-    }
-    Ich::set_hcr(hcr);
+    Ich::set_underflow_interrupt(is_enable);
 }

@@ -170,39 +170,25 @@ pub fn gicc_init() {
 
     // Make ICC_EOIR1_EL1 provide priority drop functionality only. ICC_DIR_EL1
     // provides interrupt deactivation functionality.
-    Icc::set_ctlr(0x2);
+    Icc::enable_eoi_split();
     // Set Interrupt Controller Interrupt Priority Mask Register
-    let pmr = Icc::pmr();
-    Icc::set_pmr(0xf0);
+    let pmr = Icc::priority_mask();
+    Icc::set_priority_mask(Icc::DEFAULT_PRIORITY_MASK);
     // Enable group 1 irq
-    Icc::set_igrpen1(0x1);
+    Icc::enable_group1();
 
     gicv3_clear_pending_irqs();
-    let _vtr = Ich::vtr();
-    let vmcr = ((pmr & 0xff) << 24) | (1 << 1); //VPMR|VENG1
-    Ich::set_vmcr(vmcr);
-    Ich::set_hcr(0x1); //enable virt cpu interface
+    Ich::set_vmcr_from_priority_mask(pmr);
+    Ich::enable_virtual_cpu_interface();
 
     info!("gicc init done, sdei_ver = {}", sdei_ver);
 }
 
 pub(super) fn gicv3_clear_pending_irqs() {
-    let vtr = Ich::vtr() as usize;
     for i in 0..list_regs_num() {
         write_lr(i, 0) //clear lr
     }
-    let num_priority_bits = (vtr >> 29) + 1;
-    /* Clear active priority bits */
-    if num_priority_bits >= 5 {
-        Ich::set_ap1r(0, 0); //Interrupt Controller Hyp Active Priorities Group 1 Register 0 No interrupt active
-    }
-    if num_priority_bits >= 6 {
-        Ich::set_ap1r(1, 0);
-    }
-    if num_priority_bits > 6 {
-        Ich::set_ap1r(2, 0);
-        Ich::set_ap1r(3, 0);
-    }
+    Ich::clear_active_priorities(Ich::num_priority_bits());
 }
 
 impl Zone {
