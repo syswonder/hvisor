@@ -16,11 +16,11 @@
 use core::ptr;
 
 use super::lpi::{slot_to_pintid, PtLpiOwner, PtLpiRegistry};
-use crate::device::irqchip::gicv3::msix_backend::msix_intercept_its;
+use crate::device::irqchip::gic::v3::msix_backend::msix_intercept_its;
 use crate::device::irqchip::{LpiId, Virt};
 use crate::pci::vpci_dev::VpciDevType;
 use crate::{
-    consts::MAX_ZONE_NUM, cpu_data::this_zone, device::irqchip::gicv3::gicr::enable_one_lpi,
+    consts::MAX_ZONE_NUM, cpu_data::this_zone, device::irqchip::gic::v3::gicr::enable_one_lpi,
     memory::Frame, pci::pci_struct::Bdf, zone::ZoneInner,
 };
 use alloc::{sync::Arc, vec::Vec};

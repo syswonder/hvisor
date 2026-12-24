@@ -13,11 +13,30 @@
 //
 // Authors:
 //
-//! Code common to GICv2 and GICv3.
+//! The GIC: `v2` and `v3`, and the code they share.
 mod intid;
 mod irq;
 pub(crate) use intid::*;
 pub(crate) use irq::*;
+
+#[cfg(irq_gicv2)]
+pub mod v2;
+#[cfg(irq_gicv2)]
+pub use v2::{
+    gicd::set_ispender,
+    lr::{discard_local_guest_irqs, inject_irq},
+    percpu_init, primary_init_early, primary_init_late,
+    vgic::set_sgi_irq,
+};
+
+#[cfg(irq_gicv3)]
+pub mod v3;
+#[cfg(irq_gicv3)]
+pub use v3::{
+    gicd::set_ispender,
+    lr::{discard_local_guest_irqs, inject_irq},
+    percpu_init, primary_init_early, primary_init_late,
+};
 
 /// ISPENDR0/ICPENDR0 value: SGIs in bits [15:0], PPIs in bits [31:16].
 #[derive(Clone, Copy)]
@@ -43,9 +62,9 @@ impl PendingR0 {
 
 pub fn gic_handle_irq() {
     #[cfg(irq_gicv2)]
-    super::gicv2::gic::gicv2_handle_irq();
+    v2::gic::gicv2_handle_irq();
     #[cfg(irq_gicv3)]
-    super::gicv3::gic::gicv3_handle_irq_el1();
+    v3::gic::gicv3_handle_irq_el1();
 }
 
 pub fn gic_send_event(cpu_id: u64, sgi: Phys<SgiId>) {
@@ -73,7 +92,7 @@ pub fn gic_send_event(cpu_id: u64, sgi: Phys<SgiId>) {
     #[cfg(irq_gicv2)]
     {
         let target_list: u64 = 1 << cpu_id;
-        super::set_sgi_irq(sgi, target_list as usize, 0);
+        set_sgi_irq(sgi, target_list as usize, 0);
     }
 }
 

@@ -16,9 +16,9 @@
 use crate::atomic_bits::AtomicBits;
 use crate::cpu_data::GUEST_IRQ_WORDS;
 #[cfg(irq_gicv3)]
-use crate::device::irqchip::gicv3::lpi::PT_LPI_WORDS;
+use crate::device::irqchip::gic::v3::lpi::PT_LPI_WORDS;
 #[cfg(irq_gicv2)]
-use crate::device::irqchip::{gicv2::SgiSource, SGIS_NUM};
+use crate::device::irqchip::{gic::v2::SgiSource, SGIS_NUM};
 use crate::device::irqchip::{SgiId, SpiId, Virt};
 #[cfg(irq_gicv2)]
 use core::sync::atomic::{AtomicU8, Ordering};
@@ -113,7 +113,7 @@ impl ArchVcpu {
 #[inline]
 pub fn flush_guest_irqs() {
     #[cfg(irq_gicv2)]
-    crate::device::irqchip::gicv2::lr::flush_current_guest_irqs();
+    crate::device::irqchip::gic::v2::lr::flush_current_guest_irqs();
     #[cfg(irq_gicv3)]
-    crate::device::irqchip::gicv3::lr::flush_current_guest_irqs();
+    crate::device::irqchip::gic::v3::lr::flush_current_guest_irqs();
 }

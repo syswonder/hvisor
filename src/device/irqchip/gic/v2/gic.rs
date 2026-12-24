@@ -13,8 +13,8 @@
 //
 // Authors:
 //      Hangqi Ren <2572131118@qq.com>
-use crate::device::irqchip::gicv2::gicc::GICC;
-use crate::device::irqchip::gicv2::lr::{handle_maintenance_interrupt, inject_irq};
+use crate::device::irqchip::gic::v2::gicc::GICC;
+use crate::device::irqchip::gic::v2::lr::{handle_maintenance_interrupt, inject_irq};
 use crate::device::irqchip::{Injection, IntId, PIntId, HOST_DOORBELL_SGI, MAINTENANCE_INTERRUPT};
 use crate::event::{check_events, dispatch_host_events};
 
