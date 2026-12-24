@@ -1372,7 +1372,8 @@
 
 	memory@80000000 {
 		device_type = "memory";
-		reg = <0x0 0x80000000 0x00 0x80000000>;
+		/* U-Boot's low DRAM bank ends at 0xfb000000, below the firmware window. */
+		reg = <0x0 0x80000000 0x00 0x7b000000>;
 	};
 	reserved-memory {
 		#address-cells = <0x02>;
