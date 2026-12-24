@@ -19,14 +19,13 @@ use crate::arch::GuestEdge;
 use crate::config::{BitmapWord, CONFIG_INTERRUPTS_BITMAP_BITS_PER_WORD};
 use crate::consts::MAX_CPU_NUM;
 use crate::cpu_data::{get_cpu_data, this_zone};
-use crate::device::irqchip::gic::restrict_bitmask_access;
 use crate::device::irqchip::gic::v2::gicd::{
     get_max_int_num, GICD, GICD_CPENDSGIR_REG_OFFSET, GICD_CTRL_REG_OFFSET,
     GICD_ICACTIVER_REG_OFFSET, GICD_ICENABLER_REG_OFFSET, GICD_ICFGR_REG_OFFSET,
     GICD_ICPENDR_REG_OFFSET, GICD_IDENTIFICATION_NUM, GICD_IDENTIFICATION_OFFSET,
     GICD_IGROUPR_REG_OFFSET, GICD_IIDR_REG_OFFSET, GICD_IPRIORITYR_REG_OFFSET,
     GICD_ISACTIVER_REG_OFFSET, GICD_ISENABLER_REG_OFFSET, GICD_ISPENDR_REG_OFFSET,
-    GICD_ITARGETSR_REG_OFFSET, GICD_LOCK, GICD_SGIR_REG_OFFSET, GICD_SGIR_ROUTING_SHIFT,
+    GICD_ITARGETSR_REG_OFFSET, GICD_SGIR_REG_OFFSET, GICD_SGIR_ROUTING_SHIFT,
     GICD_SGIR_TARGET_LIST_FILTER_SHIFT, GICD_SPENDSGIR_REG_OFFSET, GICD_TYPER_REG_OFFSET,
     GICV2_CONFIG_REGS_NUM, GICV2_INT_REGS_NUM, GICV2_PRIO_REGS_NUM, GICV2_SGI_REGS_NUM,
     GICV2_TARGET_REGS_NUM,
@@ -34,7 +33,7 @@ use crate::device::irqchip::gic::v2::gicd::{
 use crate::device::irqchip::gic::v2::lr::{
     clear_guest_sgi_pending, clear_guest_sgi_pending_sources, read_pending_sgi_lr_summary,
 };
-use crate::device::irqchip::gic::v2::{SgiSource, GICV2};
+use crate::device::irqchip::gic::v2::SgiSource;
 use crate::device::irqchip::{
     post_guest_irq, reg_range, GuestIrq, PendingR0, Phys, SgiId, Virt, MAINTENANCE_INTERRUPT,
     PPI_BASE, PPI_COUNT,
@@ -185,7 +184,8 @@ pub fn set_sgi_irq(sgi: Phys<SgiId>, target_list: usize, routing_mode: usize) {
 
 // Handle GIC Distributor register accesses.
 pub fn vgicv2_dist_handler(mmio: &mut MMIOAccess, _arg: usize) -> HvResult {
-    let gicd_base = GICV2.get().unwrap().gicd_base;
+    let gicd = GICD.get().unwrap();
+    let gicd_base = gicd.base();
     let reg = mmio.address;
 
     match reg {
@@ -231,7 +231,7 @@ pub fn vgicv2_dist_handler(mmio: &mut MMIOAccess, _arg: usize) -> HvResult {
         )
         .contains(&reg) =>
         {
-            restrict_bitmask_access(mmio, (reg & 0x3ff) / 4, 8, false, gicd_base, &GICD_LOCK)
+            gicd.access_masked(mmio, (reg & 0x3ff) / 4, 8, false)
         }
         reg if reg_range(
             GICD_ICENABLER_REG_OFFSET,
@@ -262,12 +262,12 @@ pub fn vgicv2_dist_handler(mmio: &mut MMIOAccess, _arg: usize) -> HvResult {
             )
             .contains(&reg) =>
         {
-            restrict_bitmask_access(mmio, (reg & 0x7f) / 4, 1, true, gicd_base, &GICD_LOCK)
+            gicd.access_masked(mmio, (reg & 0x7f) / 4, 1, true)
         }
         reg if reg_range(GICD_IGROUPR_REG_OFFSET, GICV2_INT_REGS_NUM, GICV2_REG_WIDTH)
             .contains(&reg) =>
         {
-            restrict_bitmask_access(mmio, (reg & 0x7f) / 4, 1, false, gicd_base, &GICD_LOCK)
+            gicd.access_masked(mmio, (reg & 0x7f) / 4, 1, false)
         }
         reg if reg_range(
             GICD_ICFGR_REG_OFFSET,
@@ -276,7 +276,7 @@ pub fn vgicv2_dist_handler(mmio: &mut MMIOAccess, _arg: usize) -> HvResult {
         )
         .contains(&reg) =>
         {
-            restrict_bitmask_access(mmio, (reg & 0xff) / 4, 2, false, gicd_base, &GICD_LOCK)
+            gicd.access_masked(mmio, (reg & 0xff) / 4, 2, false)
         }
         reg if reg_range(
             GICD_IPRIORITYR_REG_OFFSET,
@@ -285,7 +285,7 @@ pub fn vgicv2_dist_handler(mmio: &mut MMIOAccess, _arg: usize) -> HvResult {
         )
         .contains(&reg) =>
         {
-            restrict_bitmask_access(mmio, (reg & 0x3ff) / 4, 8, false, gicd_base, &GICD_LOCK)
+            gicd.access_masked(mmio, (reg & 0x3ff) / 4, 8, false)
         }
         _ => vgicv2_dist_misc_access(mmio, gicd_base),
     }

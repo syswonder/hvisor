@@ -15,9 +15,12 @@
 //    Hangqi Ren <2572131118@qq.com>
 #![allow(unused_variables)]
 #![allow(dead_code)]
+use crate::device::irqchip::gic::restrict_bitmask_access;
 use crate::device::irqchip::gic::v2::gic_ref::GicRef;
 use crate::device::irqchip::gic::v2::GICV2;
 use crate::device::irqchip::{SGIS_NUM, SPI_BASE};
+use crate::error::HvResult;
+use crate::memory::{mmio_perform_access, MMIOAccess};
 use spin::{Mutex, Once};
 use tock_registers::interfaces::{Readable, Writeable};
 use tock_registers::register_structs;
@@ -94,13 +97,61 @@ register_structs! {
 }
 unsafe impl Sync for GicDistributor {}
 
+/// GICv2 Distributor, owning its typed register block and its shared-state lock.
+pub(crate) struct Gicd {
+    base: usize,
+    regs: GicRef<'static, GicDistributor>,
+    lock: Mutex<()>,
+}
+
+impl Gicd {
+    fn new(base: usize) -> Self {
+        Self {
+            base,
+            regs: unsafe { GicRef::new(base as *const GicDistributor) },
+            lock: Mutex::new(()),
+        }
+    }
+
+    pub(crate) fn base(&self) -> usize {
+        self.base
+    }
+
+    pub(crate) fn access_masked(
+        &self,
+        mmio: &mut MMIOAccess,
+        reg_index: usize,
+        bits_per_irq: usize,
+        is_poke: bool,
+    ) -> HvResult {
+        restrict_bitmask_access(
+            mmio,
+            reg_index,
+            bits_per_irq,
+            is_poke,
+            self.base,
+            &self.lock,
+        )
+    }
+
+    pub(crate) fn access(&self, mmio: &mut MMIOAccess) {
+        mmio_perform_access(self.base, mmio);
+    }
+}
+
+impl core::ops::Deref for Gicd {
+    type Target = GicDistributor;
+
+    fn deref(&self) -> &Self::Target {
+        core::ops::Deref::deref(&self.regs)
+    }
+}
+
 // GICD is globally unique.
-pub static GICD: Once<GicRef<GicDistributor>> = Once::new();
-// GICv2 still uses its typed global distributor; the v3 Gicd object owns its lock.
-pub(crate) static GICD_LOCK: Mutex<()> = Mutex::new(());
+pub(crate) static GICD: Once<Gicd> = Once::new();
 
 pub fn gicd_init(gicd_base: usize) {
-    GICD.call_once(|| unsafe { GicRef::new(gicd_base as *const GicDistributor) });
+    GICD.call_once(|| Gicd::new(gicd_base));
 }
 
 impl GicDistributor {
