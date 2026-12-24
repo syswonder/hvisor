@@ -20,6 +20,46 @@ use bit_field::BitField;
 
 pub const ICH_HCR_UIE: u64 = 1 << 1;
 
+/// GICv3 hypervisor interface (ICH_*_EL2) system-register access.
+///
+/// These registers are per-CPU and accessed from EL2 on the current CPU. They
+/// do not need a global lock, but callers must stay on the same CPU while
+/// using the returned state.
+pub(crate) struct Ich;
+
+impl Ich {
+    pub(crate) fn hcr() -> u64 {
+        read_sysreg!(ich_hcr_el2)
+    }
+
+    pub(crate) fn set_hcr(value: u64) {
+        write_sysreg!(ich_hcr_el2, value);
+    }
+
+    pub(crate) fn vtr() -> u64 {
+        read_sysreg!(ich_vtr_el2)
+    }
+
+    pub(crate) fn set_vmcr(value: u64) {
+        write_sysreg!(ich_vmcr_el2, value);
+    }
+
+    pub(crate) fn elrsr() -> u64 {
+        read_sysreg!(ich_elrsr_el2)
+    }
+
+    /// Write the Group 1 active-priority register `index` (0..=3).
+    pub(crate) fn set_ap1r(index: usize, value: u64) {
+        match index {
+            0 => write_sysreg!(ICH_AP1R0_EL2, value),
+            1 => write_sysreg!(ICH_AP1R1_EL2, value),
+            2 => write_sysreg!(ICH_AP1R2_EL2, value),
+            3 => write_sysreg!(ICH_AP1R3_EL2, value),
+            _ => panic!("invalid ICH_AP1R index {}", index),
+        }
+    }
+}
+
 /// An ICH_LR<n>_EL2 value.
 #[derive(Clone, Copy)]
 pub struct IchLr(pub u64);
@@ -81,7 +121,7 @@ impl IchLr {
 // most 16 (`ICH_LR0..15_EL2`), which is also all `read_lr()`/`write_lr()` can
 // reach.
 pub fn list_regs_num() -> usize {
-    (read_sysreg!(ich_vtr_el2).get_bits(0..5) as usize + 1).min(16)
+    (Ich::vtr().get_bits(0..5) as usize + 1).min(16)
 }
 
 pub fn read_lr(id: usize) -> u64 {

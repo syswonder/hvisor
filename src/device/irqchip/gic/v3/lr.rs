@@ -21,12 +21,11 @@
 // `pending_msi_pt`. TODO: virtio-pci LPIs still use the per-pCPU
 // `PENDING_VIRQS`; latch them in a per-vCPU `pending_msi_virt` instead.
 use super::gicd::GICD_ICACTIVER;
-use super::gich::{list_regs_num, write_lr, IchLr, ICH_HCR_UIE};
+use super::gich::{list_regs_num, write_lr, Ich, IchLr, ICH_HCR_UIE};
 use super::gicr::{GICR_ICACTIVER, GICR_SGI_BASE};
 use super::lpi::{pt_target_by_pintid, pt_target_by_slot};
 use super::pending::PENDING_VIRQS;
 use super::{gicv3_clear_pending_irqs, host_gicd_base, host_gicr_base};
-use crate::arch::aarch64::sysreg::{read_sysreg, write_sysreg};
 use crate::arch::cpu::this_cpu_id;
 use crate::cpu_data::{this_cpu_data, Vcpu};
 use crate::device::irqchip::{HwIntId, Injection, IntId, LpiId, Phys, SgiId, VIntId, Virt};
@@ -109,7 +108,7 @@ fn flush_overflowed_virtio_lpis() -> bool {
 fn try_install_irq(injection: Injection) -> bool {
     let vid = injection.vid();
     let is_hardware = injection.pid().is_some();
-    let elsr = read_sysreg!(ich_elrsr_el2);
+    let elsr = Ich::elrsr();
     let mut free_lr = None;
     for index in 0..list_regs_num() {
         if elsr.get_bit(index) {
@@ -193,7 +192,7 @@ pub(super) fn handle_passthrough_lpi(pintid: Phys<LpiId>) {
 /// physical interrupts.
 pub fn discard_local_guest_irqs() {
     let vcpu = &this_cpu_data().vcpu;
-    let elsr = read_sysreg!(ich_elrsr_el2);
+    let elsr = Ich::elrsr();
     for index in 0..list_regs_num() {
         if elsr.get_bit(index) {
             continue;
@@ -236,7 +235,7 @@ pub fn clear_guest_sgi(target_cpu: usize, sgi: Virt<SgiId>) -> bool {
 }
 
 pub(crate) fn clear_lr_pending_irq(vid: VIntId) {
-    let elsr = read_sysreg!(ich_elrsr_el2);
+    let elsr = Ich::elrsr();
     for index in 0..list_regs_num() {
         if elsr.get_bit(index) {
             continue;
@@ -255,7 +254,7 @@ pub(crate) fn clear_lr_pending_irq(vid: VIntId) {
 }
 
 pub(crate) fn lr_pending_sgi_mask() -> u32 {
-    let elsr = read_sysreg!(ich_elrsr_el2);
+    let elsr = Ich::elrsr();
     let mut pending = 0u32;
     for index in 0..list_regs_num() {
         if elsr.get_bit(index) {
@@ -287,12 +286,12 @@ fn has_pending_maintenance_work() -> bool {
 // Enable or disable an underflow maintenance interrupt.
 fn enable_maintenance_interrupt(is_enable: bool) {
     trace!("enable_maintenance_interrupt, is_enable is {}", is_enable);
-    let mut hcr = read_sysreg!(ich_hcr_el2);
+    let mut hcr = Ich::hcr();
     trace!("hcr is {}", hcr);
     if is_enable {
         hcr |= ICH_HCR_UIE;
     } else {
         hcr &= !ICH_HCR_UIE;
     }
-    write_sysreg!(ich_hcr_el2, hcr);
+    Ich::set_hcr(hcr);
 }
