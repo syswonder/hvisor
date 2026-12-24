@@ -295,12 +295,15 @@ print(json.dumps(result))
             policy.update(poll_seconds=1, wait_timeout_seconds=2)
             policy_path = directory / "policy.json"
             bids_path = directory / "bids.json"
+            maintenance_bids_path = directory / "maintenance-bids.json"
             state_path = directory / "state.json"
             stop_file = directory / "monitor.stop"
             metrics = directory / "metrics.jsonl"
             policy_path.write_text(json.dumps(policy))
-            bids = matrix_bids()
+            held_bid = "aarch64/rk3588-seaway"
+            bids = [bid for bid in matrix_bids() if bid != held_bid]
             bids_path.write_text(json.dumps(bids))
+            maintenance_bids_path.write_text(json.dumps([held_bid]))
             (directory / "meminfo").write_text(
                 f"MemTotal: {15360 * 1024} kB\nMemAvailable: {13000 * 1024} kB\n",
                 encoding="utf-8",
@@ -343,7 +346,19 @@ raise SystemExit(main())
                 self.assertEqual(result.returncode, 0, result.stderr)
                 return json.loads(result.stdout) if result.stdout else None
 
-            setup = invoke("init", "--policy", policy_path, "--bids", bids_path)
+            setup = invoke(
+                "init",
+                "--policy",
+                policy_path,
+                "--bids",
+                bids_path,
+                "--maintenance-bids",
+                maintenance_bids_path,
+            )
+            with state_path.open() as stream:
+                pending = json.load(stream)["pending"]
+            self.assertNotIn(held_bid, pending)
+            self.assertEqual(pending[0], "x86_64/qemu_asterinas")
             self.assertEqual(setup["profile"]["slots"], 3)
             self.assertEqual(setup["available_mib"], 13000)
             sampler = subprocess.Popen(

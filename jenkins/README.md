@@ -211,7 +211,9 @@ or single-process allocation bursts will never cause host OOM.
 The integration stage archives `.jenkins/ci-resources/<build-number>/` before
 workspace cleanup:
 
-* `bids.json`: integration BID inventory for the run.
+* `bids.json`: integration BIDs in the queue for the run.
+* `maintenance-bids.json`: BIDs withheld because their board is in maintenance.
+  Their priorities apply again when the boards return to the queue.
 * `state.json` and `results.json`: selected profile, pending/active state,
   per-BID results, duration and observed maximum active cells.
 * `metrics.jsonl`: five-second observations of host memory, effective

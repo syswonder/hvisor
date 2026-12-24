@@ -428,13 +428,28 @@ def runMatrixWorker(String worker, String stateFile, Map setup) {
     }
 }
 
-def enabledIntegrationEntries(ci) {
-    return ci.bids.findAll { entry ->
+def planIntegrationEntries(ci) {
+    def enabled = []
+    def maintenanceBids = []
+    for (def entry : ci.bids) {
         def tests = entry?.tests
-        def boardId = tests?.board_id
-        tests != null && tests.enabled != false &&
-            (!boardId || ci.boards?.get(boardId)?.power_cycle_allowed == true)
+        if (tests == null || tests.enabled == false) {
+            continue
+        }
+        def boardId = tests.board_id
+        if (boardId) {
+            def board = ci.boards?.get(boardId)
+            if (board == null) {
+                error("jenkins/ci.yaml BID " + entry.bid + " refers to unknown board " + boardId)
+            }
+            if (board.power_cycle_allowed != true) {
+                maintenanceBids.add((entry.bid ?: '').toString().trim())
+                continue
+            }
+        }
+        enabled.add(entry)
     }
+    return [enabled: enabled, maintenanceBids: maintenanceBids]
 }
 
 def runBoundedMatrix() {
@@ -442,8 +457,9 @@ def runBoundedMatrix() {
         returnStdout: true,
         script: 'python3 jenkins/discover_platforms.py --format lines',
     ).readLines()
+    def plan = planIntegrationEntries(loadCiYaml())
     def bids = []
-    for (def entry : enabledIntegrationEntries(loadCiYaml())) {
+    for (def entry : plan.enabled) {
         def bid = (entry.bid ?: '').toString().trim()
         if (entry.tests.boot_source != 'local_fit') {
             def arch = parseBid(bid).arch
@@ -461,13 +477,14 @@ def runBoundedMatrix() {
     String metricsFile = "${resourceDir}/metrics.jsonl"
     sh "mkdir -p '${resourceDir}'"
     writeJSON file: "${resourceDir}/bids.json", json: bids
+    writeJSON file: "${resourceDir}/maintenance-bids.json", json: plan.maintenanceBids
 
     def outcome
     def report
     try {
         def setup = readJSON returnPojo: true, text: sh(
             returnStdout: true,
-            script: "python3 jenkins/ci_scheduler.py init --state '${stateFile}' --policy jenkins/resource_policy.json --bids '${resourceDir}/bids.json'",
+            script: "python3 jenkins/ci_scheduler.py init --state '${stateFile}' --policy jenkins/resource_policy.json --bids '${resourceDir}/bids.json' --maintenance-bids '${resourceDir}/maintenance-bids.json'",
         ).trim()
         echo "CI_RESOURCE_PROFILE: ${setup.profile.name}, slots=${setup.profile.slots}, cargo_jobs=${setup.profile.cargo_jobs}, validated=${setup.profile.validated}, available=${setup.available_mib} MiB"
         def workers = [:]

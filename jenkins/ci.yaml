@@ -4,13 +4,13 @@ boards:
     board_id: rk3588-seaway
     allowed_bids: [aarch64/rk3588-seaway, aarch64/rk3588-seaway-smoke]
     power_cycle_allowed: false
-    maintenance_reason: 'misc requests boot-recovery with --wipe_all'
+    maintenance_reason: "misc requests boot-recovery with --wipe_all"
     mode: board
     serial: /dev/serial/by-id/usb-FTDI_FT232R_USB_UART_A50285BI-if00-port0
     baudrate: 1500000
     power_serial: /dev/serial/by-path/pci-0000:00:14.0-usb-0:9:1.0-port0
     power_channel: 3
-    uboot_interrupt_pattern: '(?m)^(?:DDR .*fwver:|U-Boot SPL )'
+    uboot_interrupt_pattern: "(?m)^(?:DDR .*fwver:|U-Boot SPL )"
     uboot_ready_pattern: '(?m)^=>[ \t]*\r*$'
     uboot_autoboot_window: 30
     zone0_ready_pattern: 'root@SeawayHyper:[^\r\n]*#'
