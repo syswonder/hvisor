@@ -28,14 +28,13 @@ pub mod pending;
 pub mod vgic;
 
 use core::arch::asm;
-use core::ptr::write_volatile;
 
 use alloc::vec::Vec;
 use gicr::init_lpi_prop;
 use gits::gits_init;
 use spin::{Lazy, Once};
 
-use self::gicd::{enable_gic_are_ns, GICD_ICACTIVER, GICD_ICENABLER};
+use self::gicd::Gicd;
 use self::gich::{list_regs_num, write_lr, Ich};
 use self::gicr::{enable_ipi, GICR_BASE_LAYOUT};
 use self::icc::Icc;
@@ -57,7 +56,7 @@ const GICR_TYPER_AFFINITY_VALUE_MASK: u64 = 0xFFFFFFFF << GICR_TYPER_AFFINITY_VA
 
 #[derive(Debug)]
 pub struct Gic {
-    pub gicd_base: usize,
+    pub(crate) gicd: Gicd,
     pub gicr_base: usize,
     pub gicd_size: usize,
     pub gicr_size: usize,
@@ -65,8 +64,12 @@ pub struct Gic {
     pub gits_size: usize,
 }
 
+pub(crate) fn gicd_ref() -> &'static Gicd {
+    &GIC.get().unwrap().gicd
+}
+
 pub fn host_gicd_base() -> usize {
-    GIC.get().unwrap().gicd_base
+    gicd_ref().base()
 }
 
 pub static CPU_UNUSED_GICR_BASE: Lazy<Vec<usize>> = Lazy::new(|| {
@@ -119,7 +122,7 @@ pub fn primary_init_early() {
         GicConfig::Gicv3(ref gicv3_config) => {
             info!("GICv3 detected");
             GIC.call_once(|| Gic {
-                gicd_base: gicv3_config.gicd_base as usize,
+                gicd: Gicd::new(gicv3_config.gicd_base as usize),
                 gicr_base: gicv3_config.gicr_base as usize,
                 gicd_size: gicv3_config.gicd_size as usize,
                 gicr_size: gicv3_config.gicr_size as usize,
@@ -128,7 +131,7 @@ pub fn primary_init_early() {
             });
             info!(
                 "GIC Distributor base: {:#x}, size: {:#x}",
-                GIC.get().unwrap().gicd_base,
+                GIC.get().unwrap().gicd.base(),
                 GIC.get().unwrap().gicd_size
             );
             info!(
@@ -154,7 +157,7 @@ pub fn primary_init_early() {
 }
 
 pub fn primary_init_late() {
-    enable_gic_are_ns();
+    gicd_ref().enable_gic_are_ns();
     enable_irqs();
 }
 
@@ -193,16 +196,14 @@ pub(super) fn gicv3_clear_pending_irqs() {
 
 impl Zone {
     pub fn arch_irqchip_reset(&self) {
-        let gicd_base = host_gicd_base();
+        let gicd = gicd_ref();
         let zone = self.read();
         for (idx, &mask) in zone.irq_bitmap().iter().enumerate() {
             if idx == 0 {
                 continue;
             }
-            unsafe {
-                write_volatile((gicd_base + GICD_ICENABLER + idx * 4) as *mut u32, mask);
-                write_volatile((gicd_base + GICD_ICACTIVER + idx * 4) as *mut u32, mask);
-            }
+            gicd.disable_irq_mask(idx, mask);
+            gicd.clear_active_irq_mask(idx, mask);
         }
         if host_gits_size() != 0 {
             gits_reset(self.id());

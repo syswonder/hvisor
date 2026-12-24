@@ -104,7 +104,7 @@ pub fn reg_range(base: usize, n: usize, size: usize) -> core::ops::Range<usize> 
     base..(base + n * size)
 }
 
-static GICD_LOCK: spin::Mutex<()> = spin::Mutex::new(());
+pub(crate) static GICD_LOCK: spin::Mutex<()> = spin::Mutex::new(());
 
 // Restricts a GICD access to the interrupts the zone owns. Supports word,
 // half-word and byte accesses.
@@ -114,6 +114,7 @@ fn restrict_bitmask_access(
     bits_per_irq: usize,
     is_poke: bool,
     gicd_base: usize,
+    lock: &spin::Mutex<()>,
 ) -> HvResult {
     let zone = this_zone();
     let zone_r = zone.read();
@@ -180,7 +181,7 @@ fn restrict_bitmask_access(
          */
         let access_val = mmio.value;
 
-        let _lock = GICD_LOCK.lock();
+        let _lock = lock.lock();
 
         mmio.is_write = false;
         mmio_perform_access(gicd_base, mmio);

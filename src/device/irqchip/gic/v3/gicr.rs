@@ -28,9 +28,9 @@ use spin::{mutex::Mutex, Lazy, Once};
 use super::{
     gicd::{
         GICD_ICACTIVER, GICD_ICENABLER, GICD_ICFGR, GICD_ICPENDR, GICD_IGROUPR, GICD_IPRIORITYR,
-        GICD_ISACTIVER, GICD_ISENABLER, GICD_ISPENDR, GICD_TYPER,
+        GICD_ISACTIVER, GICD_ISENABLER, GICD_ISPENDR,
     },
-    host_gicd_base, host_gicr_base,
+    host_gicr_base,
 };
 
 pub const GICR_CTLR: usize = 0x0000;
@@ -98,8 +98,7 @@ pub struct LpiPropTable {
 
 impl LpiPropTable {
     fn new() -> Self {
-        let gicd_typer =
-            unsafe { ptr::read_volatile((host_gicd_base() + GICD_TYPER) as *const u32) };
+        let gicd_typer = super::gicd_ref().read_typer();
         let id_bits = (gicd_typer >> 19) & 0x1f;
         let page_num: usize = ((1 << (id_bits + 1)) - 8192) / PAGE_SIZE;
         assert!(

@@ -33,7 +33,7 @@ use crate::{
     consts::MAX_CPU_NUM,
     cpu_data::{get_cpu_data, this_zone},
     device::irqchip::gic::v3::{
-        gicd::*, gicr::*, gits::*, host_gicd_base, host_gicr_base, host_gits_base, PER_GICR_SIZE,
+        gicd::*, gicr::*, gits::*, host_gicr_base, host_gits_base, PER_GICR_SIZE,
     },
     error::HvResult,
     memory::{mmio_perform_access, MMIOAccess},
@@ -302,12 +302,12 @@ fn vgicv3_handle_irq_ops(mmio: &mut MMIOAccess, irq: u32) -> HvResult {
         return Ok(());
     }
 
-    mmio_perform_access(host_gicd_base(), mmio);
+    super::gicd_ref().access(mmio);
 
     Ok(())
 }
 
-fn vgicv3_dist_misc_access(mmio: &mut MMIOAccess, gicd_base: usize) -> HvResult {
+fn vgicv3_dist_misc_access(mmio: &mut MMIOAccess) -> HvResult {
     let reg = mmio.address;
     if reg_range(GICDV3_PIDR0, 4, 4).contains(&reg)
         || reg_range(GICDV3_PIDR4, 4, 4).contains(&reg)
@@ -319,7 +319,7 @@ fn vgicv3_dist_misc_access(mmio: &mut MMIOAccess, gicd_base: usize) -> HvResult 
     {
         if !mmio.is_write {
             // ignore write
-            mmio_perform_access(gicd_base, mmio);
+            super::gicd_ref().access(mmio);
         }
     } else {
         todo!("vgicv3_dist_misc_access: MMIO.Address = {:#x?}", reg)
@@ -330,7 +330,8 @@ fn vgicv3_dist_misc_access(mmio: &mut MMIOAccess, gicd_base: usize) -> HvResult 
 
 pub fn vgicv3_dist_handler(mmio: &mut MMIOAccess, _arg: usize) -> HvResult {
     trace!("gicd mmio = {:#x?}", mmio);
-    let gicd_base = host_gicd_base();
+    let gicd_dev = super::gicd_ref();
+    let gicd_base = gicd_dev.base();
     let reg = mmio.address;
 
     match reg {
@@ -361,17 +362,22 @@ pub fn vgicv3_dist_handler(mmio: &mut MMIOAccess, _arg: usize) -> HvResult {
             || reg_range(GICD_ICACTIVER, 32, 4).contains(&reg)
             || reg_range(GICD_ISACTIVER, 32, 4).contains(&reg) =>
         {
-            restrict_bitmask_access(mmio, (reg & 0x7f) / 4, 1, true, gicd_base)
+            restrict_bitmask_access(mmio, (reg & 0x7f) / 4, 1, true, gicd_base, gicd_dev.lock())
         }
         reg if reg_range(GICD_IGROUPR, 32, 4).contains(&reg) => {
-            restrict_bitmask_access(mmio, (reg & 0x7f) / 4, 1, false, gicd_base)
+            restrict_bitmask_access(mmio, (reg & 0x7f) / 4, 1, false, gicd_base, gicd_dev.lock())
         }
         reg if reg_range(GICD_ICFGR, 64, 4).contains(&reg) => {
-            restrict_bitmask_access(mmio, (reg & 0xff) / 4, 2, false, gicd_base)
+            restrict_bitmask_access(mmio, (reg & 0xff) / 4, 2, false, gicd_base, gicd_dev.lock())
         }
-        reg if reg_range(GICD_IPRIORITYR, 255, 4).contains(&reg) => {
-            restrict_bitmask_access(mmio, (reg & 0x3ff) / 4, 8, false, gicd_base)
-        }
+        reg if reg_range(GICD_IPRIORITYR, 255, 4).contains(&reg) => restrict_bitmask_access(
+            mmio,
+            (reg & 0x3ff) / 4,
+            8,
+            false,
+            gicd_base,
+            gicd_dev.lock(),
+        ),
         reg if reg_range(GICD_IGRPMODR, 32, 4).contains(&reg) => {
             // GICD_IGRPMODR is not supported in hvisor because it is used for secure state.
             warn!(
@@ -380,7 +386,7 @@ pub fn vgicv3_dist_handler(mmio: &mut MMIOAccess, _arg: usize) -> HvResult {
             );
             Ok(())
         }
-        _ => vgicv3_dist_misc_access(mmio, gicd_base),
+        _ => vgicv3_dist_misc_access(mmio),
     }
 }
 

@@ -20,12 +20,11 @@
 // SGIs/PPIs/SPIs in `Vcpu.irq` (plus `hw_pending`), passthrough LPIs in
 // `pending_msi_pt`. TODO: virtio-pci LPIs still use the per-pCPU
 // `PENDING_VIRQS`; latch them in a per-vCPU `pending_msi_virt` instead.
-use super::gicd::GICD_ICACTIVER;
 use super::gich::{list_regs_num, write_lr, Ich, IchLr};
 use super::gicr::{GICR_ICACTIVER, GICR_SGI_BASE};
 use super::lpi::{pt_target_by_pintid, pt_target_by_slot};
 use super::pending::PENDING_VIRQS;
-use super::{gicv3_clear_pending_irqs, host_gicd_base, host_gicr_base};
+use super::{gicv3_clear_pending_irqs, host_gicr_base};
 use crate::arch::cpu::this_cpu_id;
 use crate::cpu_data::{this_cpu_data, Vcpu};
 use crate::device::irqchip::{HwIntId, Injection, IntId, LpiId, Phys, SgiId, VIntId, Virt};
@@ -214,11 +213,13 @@ pub fn discard_local_guest_irqs() {
 
 // Clear the active state through the distributor or this pCPU's redistributor.
 fn deactivate_physical_irq(pid: Phys<HwIntId>) {
-    let reg = match pid.get() {
-        HwIntId::Ppi(_) => host_gicr_base(this_cpu_id()) + GICR_SGI_BASE + GICR_ICACTIVER,
-        HwIntId::Spi(spi) => host_gicd_base() + GICD_ICACTIVER + spi.index() / 32 * 4,
-    };
-    unsafe { write_volatile(reg as *mut u32, 1 << (pid.raw() % 32)) };
+    match pid.get() {
+        HwIntId::Ppi(_) => {
+            let reg = host_gicr_base(this_cpu_id()) + GICR_SGI_BASE + GICR_ICACTIVER;
+            unsafe { write_volatile(reg as *mut u32, 1 << (pid.raw() % 32)) };
+        }
+        HwIntId::Spi(spi) => super::gicd_ref().clear_active_spi(spi),
+    }
 }
 
 pub fn clear_guest_sgi(target_cpu: usize, sgi: Virt<SgiId>) -> bool {

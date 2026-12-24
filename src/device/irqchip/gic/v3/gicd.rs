@@ -16,9 +16,11 @@
 
 #![allow(dead_code)]
 
-use core::ptr::write_volatile;
+use core::ptr::{read_volatile, write_volatile};
 
-use super::host_gicd_base;
+use crate::device::irqchip::SpiId;
+use crate::memory::{mmio_perform_access, MMIOAccess};
+use spin::Mutex;
 
 pub const GICD_CTLR: usize = 0x0000;
 pub const GICD_CTLR_ARE_NS: usize = 1 << 5;
@@ -49,18 +51,85 @@ pub const GICDV3_PIDR0: usize = 0xffe0;
 pub const GICDV3_PIDR2: usize = 0xffe8;
 pub const GICDV3_PIDR4: usize = 0xffd0;
 
-pub fn enable_gic_are_ns() {
-    unsafe {
-        ((host_gicd_base() + GICD_CTLR) as *mut u32)
-            .write_volatile(GICD_CTLR_ARE_NS as u32 | GICD_CTLR_GRP1NS_ENA as u32);
+/// The GICv3 Distributor register block.
+///
+/// GICD is global to the machine, not per-CPU. The lock protects read-modify-
+/// write transactions on its shared state; plain W1S/W1C writes can use the
+/// direct methods without taking it.
+#[derive(Debug)]
+pub(crate) struct Gicd {
+    base: usize,
+    lock: Mutex<()>,
+}
+
+impl Gicd {
+    pub(crate) fn new(base: usize) -> Self {
+        Self {
+            base,
+            lock: Mutex::new(()),
+        }
+    }
+
+    pub(crate) fn base(&self) -> usize {
+        self.base
+    }
+
+    pub(crate) fn lock(&self) -> &Mutex<()> {
+        &self.lock
+    }
+
+    fn read(&self, offset: usize) -> u32 {
+        unsafe { read_volatile((self.base + offset) as *const u32) }
+    }
+
+    fn write(&self, offset: usize, value: u32) {
+        unsafe { write_volatile((self.base + offset) as *mut u32, value) }
+    }
+
+    /// Perform a guest MMIO access against the physical GICD. The caller is
+    /// responsible for applying the zone/mask policy first.
+    pub(crate) fn access(&self, mmio: &mut MMIOAccess) {
+        mmio_perform_access(self.base, mmio);
+    }
+
+    pub(crate) fn read_typer(&self) -> u32 {
+        self.read(GICD_TYPER)
+    }
+
+    pub(crate) fn enable_gic_are_ns(&self) {
+        self.write(
+            GICD_CTLR,
+            (GICD_CTLR_ARE_NS as u32) | (GICD_CTLR_GRP1NS_ENA as u32),
+        );
+    }
+
+    pub(crate) fn set_ispender(&self, index: usize, value: u32) {
+        self.write(GICD_ISPENDR + index * 4, value);
+    }
+
+    /// Clear enable bits for a word of interrupts with W1C semantics.
+    pub(crate) fn disable_irq_mask(&self, index: usize, mask: u32) {
+        self.write(GICD_ICENABLER + index * 4, mask);
+    }
+
+    /// Clear active bits for a word of interrupts with W1C semantics.
+    pub(crate) fn clear_active_irq_mask(&self, index: usize, mask: u32) {
+        self.write(GICD_ICACTIVER + index * 4, mask);
+    }
+
+    /// Clear the active state of one SPI.
+    pub(crate) fn clear_active_spi(&self, spi: SpiId) {
+        self.write(
+            GICD_ICACTIVER + (spi.index() / 32) * 4,
+            1 << (spi.index() % 32),
+        );
     }
 }
 
+pub fn enable_gic_are_ns() {
+    super::gicd_ref().enable_gic_are_ns();
+}
+
 pub fn set_ispender(index: usize, value: u32) {
-    unsafe {
-        write_volatile(
-            (host_gicd_base() + GICD_ISPENDR + index * 4) as *mut u32,
-            value,
-        );
-    }
+    super::gicd_ref().set_ispender(index, value);
 }
