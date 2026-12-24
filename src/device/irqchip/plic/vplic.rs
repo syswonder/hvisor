@@ -15,8 +15,8 @@
 //      Jingyu Liu <liujingyu24s@ict.ac.cn>
 //
 
-use crate::arch::vcpu::IRQ_VS_EXT;
-use crate::device::irqchip::{post_guest_irq, GuestIrqSignal};
+use crate::arch::vcpu::GuestLine;
+use crate::device::irqchip::{post_guest_irq, GuestIrq};
 use crate::platform::NUM_CONTEXTS_PER_HART;
 use alloc::vec::Vec;
 use bitvec::prelude::*;
@@ -145,9 +145,7 @@ impl VirtualPLIC {
         let level = inner.vplic_get_next_pending(vcontext_id) != 0;
         post_guest_irq(
             self.vcontext_to_pcpu(vcontext_id),
-            IRQ_VS_EXT,
-            None,
-            GuestIrqSignal::Level(level),
+            GuestIrq::Line(GuestLine::VsExt, level),
         );
     }
 

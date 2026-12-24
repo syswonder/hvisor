@@ -18,7 +18,7 @@ use alloc::{sync::Arc, vec::Vec};
 use spin::rwlock::RwLock;
 
 use crate::{
-    device::irqchip::inject_irq,
+    device::irqchip::{inject_irq, Injection, VIntId},
     pci::msix::{MsixBackend, MsixTableEntry},
 };
 
@@ -78,7 +78,12 @@ impl MsixBackend for Gicv3MsixBackend {
         // inject_irq(0x2001, false);
         for i in self.irq_info_list.iter() {
             if i.0 == device_id as u64 && i.1 == vector.get_msg_data() as u64 {
-                inject_irq(i.2 as usize, false);
+                match VIntId::try_from(i.2 as usize) {
+                    Ok(id) => {
+                        inject_irq(Injection::software(id));
+                    }
+                    Err(raw) => warn!("dropping invalid MSI-X INTID {:#x}", raw),
+                }
                 return;
             }
         }

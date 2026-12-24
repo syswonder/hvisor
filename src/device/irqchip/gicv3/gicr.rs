@@ -17,8 +17,7 @@
 use crate::{
     arch::cpu::{cpuid_to_mpidr_affinity, this_cpu_id},
     consts::{MAX_CPU_NUM, MAX_ZONE_NUM, PAGE_SIZE},
-    device::irqchip::LPI_START,
-    hypercall::SGI_IPI_ID,
+    device::irqchip::{LpiId, Phys, HOST_DOORBELL_SGI, LPI_BASE, MAINTENANCE_INTERRUPT},
     memory::Frame,
     zone::this_zone_id,
 };
@@ -32,7 +31,6 @@ use super::{
         GICD_ISACTIVER, GICD_ISENABLER, GICD_ISPENDR, GICD_TYPER,
     },
     host_gicd_base, host_gicr_base,
-    lr::MAINTENANCE_INTERRUPT,
 };
 
 pub const GICR_CTLR: usize = 0x0000;
@@ -78,7 +76,7 @@ pub fn enable_ipi() {
 
         let gicr_isenabler0 = (base + GICR_ISENABLER) as *mut u32;
         let gicr_ipriorityr0 = (base + GICR_IPRIORITYR) as *mut u32;
-        for irq_id in [SGI_IPI_ID, MAINTENANCE_INTERRUPT] {
+        for irq_id in [HOST_DOORBELL_SGI.raw(), MAINTENANCE_INTERRUPT.raw()] {
             let reg = irq_id / 4;
             let offset = irq_id % 4 * 8;
             let mask = ((1 << 8) - 1) << offset;
@@ -133,8 +131,8 @@ impl LpiPropTable {
         self.baser_list[zone_id]
     }
 
-    fn enable_one_lpi(&self, pintid: usize) {
-        let addr = self.phy_addr + (pintid - LPI_START);
+    fn enable_one_lpi(&self, pintid: Phys<LpiId>) {
+        let addr = self.phy_addr + (pintid.raw() - LPI_BASE) as usize;
         let val: u8 = 0b1;
         // no priority
         unsafe {
@@ -159,7 +157,7 @@ pub fn read_prop_baser() -> usize {
     lpt.read_prop_baser(this_zone_id())
 }
 
-pub fn enable_one_lpi(pintid: usize) {
+pub fn enable_one_lpi(pintid: Phys<LpiId>) {
     let lpt = LPT.get().unwrap().lock();
     lpt.enable_one_lpi(pintid);
 }

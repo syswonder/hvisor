@@ -114,6 +114,8 @@ impl Default for HvDwcAtuConfig {
     }
 }
 
+// aarch64 boards list `ROOT_ZONE_IRQS` as typed GIC INTIDs instead.
+#[cfg(not(target_arch = "aarch64"))]
 pub const fn get_irqs_bitmap<const N: usize>(
     numbers: &[u32; N],
 ) -> [BitmapWord; CONFIG_MAX_INTERRUPTS / CONFIG_INTERRUPTS_BITMAP_BITS_PER_WORD] {

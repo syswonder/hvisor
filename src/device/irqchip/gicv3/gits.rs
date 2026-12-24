@@ -17,7 +17,7 @@ use core::ptr;
 
 use super::lpi::{slot_to_pintid, PtLpiOwner, PtLpiRegistry};
 use crate::device::irqchip::gicv3::msix_backend::msix_intercept_its;
-use crate::device::irqchip::LPI_START;
+use crate::device::irqchip::{LpiId, Virt};
 use crate::pci::vpci_dev::VpciDevType;
 use crate::{
     consts::MAX_ZONE_NUM, cpu_data::this_zone, device::irqchip::gicv3::gicr::enable_one_lpi,
@@ -449,23 +449,30 @@ impl Cmdq {
         vintid: u64,
         vicid: u64,
     ) -> Option<()> {
-        let vintid = vintid as usize;
-        if vintid < LPI_START {
+        let Some(vintid) = u32::try_from(vintid)
+            .ok()
+            .and_then(LpiId::new)
+            .map(Virt::new)
+        else {
             warn!(
                 "zone {}: dropping mapping to non-LPI INTID {:#x}",
                 owner.zone_id, vintid
             );
             return None;
-        }
+        };
         let Some(slot) = self.pt_registry.map(owner, vintid, vicid as usize) else {
-            warn!("zone {}: dropping mapping of {:#x}", owner.zone_id, vintid);
+            warn!(
+                "zone {}: dropping mapping of {:#x}",
+                owner.zone_id,
+                vintid.raw()
+            );
             return None;
         };
         let pintid = slot_to_pintid(slot);
         cmd[0] = (cmd[0] & !0xff) | ITS_CMD_MAPTI as u64;
-        cmd[1] = owner.event_id as u64 | (pintid as u64) << 32;
+        cmd[1] = owner.event_id as u64 | (pintid.raw() as u64) << 32;
         enable_one_lpi(pintid);
-        debug!("vINTID {:#x} -> pINTID {:#x}", vintid, pintid);
+        debug!("vINTID {:#x} -> pINTID {:#x}", vintid.raw(), pintid.raw());
         Some(())
     }
 

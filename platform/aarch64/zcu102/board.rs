@@ -14,6 +14,7 @@
 // Authors:
 //  ForeverYolo <2572131118@qq.com>
 use crate::config::HvConfigMemoryRegion;
+use crate::device::irqchip::{gic_intids, IntId};
 use crate::{
     arch::{
         mmu::MemoryType,
@@ -119,8 +120,7 @@ pub const ROOT_ZONE_MEMORY_REGIONS: [HvConfigMemoryRegion; 9] = [
 ];
 
 pub const IRQ_WAKEUP_VIRTIO_DEVICE: usize = 32 + 0x20;
-pub const ROOT_ZONE_IRQS_BITMAP: &[BitmapWord] =
-    &get_irqs_bitmap(&[53, 81, 175, 176, 177, 178, 64, 50, 48, 49, 95]);
+pub const ROOT_ZONE_IRQS: &[IntId] = &gic_intids([53, 81, 175, 176, 177, 178, 64, 50, 48, 49, 95]);
 // serial-mmc-pmu-pmu-pmu-pmu-(hvisor_virtio_device)-gpio-i2c(ff030000)-i2c(ff020000)-ethernet
 
 pub const ROOT_ARCH_ZONE_CONFIG: HvArchZoneConfig = HvArchZoneConfig {

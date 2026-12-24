@@ -27,6 +27,38 @@ pub const IRQ_VS_SOFT: usize = 2;
 /// VSEIP bit in `hvip`.
 pub const IRQ_VS_EXT: usize = 10;
 
+/// A guest edge IRQ.
+#[derive(Clone, Copy, Debug)]
+pub enum GuestEdge {
+    /// VS-level software interrupt (SBI IPI).
+    VsSoft,
+}
+
+impl GuestEdge {
+    pub const fn index(self) -> usize {
+        match self {
+            Self::VsSoft => IRQ_VS_SOFT,
+        }
+    }
+}
+
+/// A guest level line.
+#[derive(Clone, Copy, Debug)]
+pub enum GuestLine {
+    /// VS-level external interrupt, driven by the vPLIC.
+    // AIA delivers external interrupts through the IMSIC VS file instead.
+    #[cfg_attr(not(plic), allow(dead_code))]
+    VsExt,
+}
+
+impl GuestLine {
+    pub const fn index(self) -> usize {
+        match self {
+            Self::VsExt => IRQ_VS_EXT,
+        }
+    }
+}
+
 // Architecture-private vCPU state placeholder.
 pub struct ArchVcpu;
 
@@ -36,7 +68,7 @@ impl ArchVcpu {
     }
 
     #[inline]
-    pub fn prepare_post(&self, _irq_id: usize, _source_cpu: Option<usize>) -> bool {
+    pub fn prepare_post(&self, _irq: GuestEdge) -> bool {
         true
     }
 

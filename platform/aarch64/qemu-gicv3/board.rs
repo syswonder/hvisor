@@ -13,6 +13,7 @@
 //
 // Authors:
 //
+use crate::device::irqchip::{gic_intids, IntId};
 use crate::{
     arch::{
         mmu::MemoryType,
@@ -105,7 +106,7 @@ pub const IRQ_WAKEUP_VIRTIO_PCI_DATA: usize = 32 + 0x22;
 // 33 -> pl011
 // 79 -> virtio
 // 65 -> ivc
-pub const ROOT_ZONE_IRQS_BITMAP: &[BitmapWord] = &get_irqs_bitmap(&[
+pub const ROOT_ZONE_IRQS: &[IntId] = &gic_intids([
     33, 34, 39, 45, 46, 47, 48, 64, 77, 79, 35, 36, 37, 38, 65, 66, 67,
 ]);
 

@@ -18,7 +18,8 @@ use crate::cpu_data::GUEST_IRQ_WORDS;
 #[cfg(irq_gicv3)]
 use crate::device::irqchip::gicv3::lpi::PT_LPI_WORDS;
 #[cfg(irq_gicv2)]
-use crate::device::irqchip::{gicv2::MAX_CPU_NUM, is_sgi, SGIS_NUM};
+use crate::device::irqchip::{gicv2::SgiSource, SGIS_NUM};
+use crate::device::irqchip::{SgiId, SpiId, Virt};
 #[cfg(irq_gicv2)]
 use core::sync::atomic::{AtomicU8, Ordering};
 
@@ -27,6 +28,39 @@ pub const GUEST_IRQ_NR: usize = crate::config::CONFIG_MAX_INTERRUPTS;
 
 /// Level-triggered bitmap numbers; the rest are edges.
 pub const GUEST_LINES: &[usize] = &[];
+
+/// A guest edge IRQ, installed in a software (HW=0) List register.
+#[derive(Clone, Copy, Debug)]
+pub enum GuestEdge {
+    #[cfg(irq_gicv2)]
+    Sgi(Virt<SgiId>, SgiSource),
+    #[cfg(irq_gicv3)]
+    Sgi(Virt<SgiId>),
+    /// An SPI with no physical interrupt behind it.
+    SwSpi(Virt<SpiId>),
+}
+
+impl GuestEdge {
+    pub const fn index(self) -> usize {
+        match self {
+            #[cfg(irq_gicv2)]
+            Self::Sgi(sgi, _) => sgi.index(),
+            #[cfg(irq_gicv3)]
+            Self::Sgi(sgi) => sgi.index(),
+            Self::SwSpi(spi) => spi.index(),
+        }
+    }
+}
+
+/// No GIC interrupt is a level line in `Vcpu.irq`.
+#[derive(Clone, Copy, Debug)]
+pub enum GuestLine {}
+
+impl GuestLine {
+    pub const fn index(self) -> usize {
+        match self {}
+    }
+}
 
 /// Architecture-private vCPU state, separate from the host pCPU's `ArchCpu`.
 pub struct ArchVcpu {
@@ -51,18 +85,15 @@ impl ArchVcpu {
     }
 
     #[inline]
-    pub fn prepare_post(&self, irq_id: usize, source_cpu: Option<usize>) -> bool {
+    pub fn prepare_post(&self, irq: GuestEdge) -> bool {
         #[cfg(irq_gicv2)]
-        if is_sgi(irq_id) {
-            let source_cpu = source_cpu
-                .filter(|source_cpu| *source_cpu < MAX_CPU_NUM)
-                .expect("GICv2 SGI source must be validated by the caller");
-            let source_bit = 1u8 << source_cpu;
-            let previous_sources = self.sgi_source[irq_id].fetch_or(source_bit, Ordering::AcqRel);
-            return previous_sources & source_bit == 0;
+        if let GuestEdge::Sgi(sgi, source) = irq {
+            let previous_sources =
+                self.sgi_source[sgi.index()].fetch_or(source.bit(), Ordering::AcqRel);
+            return previous_sources & source.bit() == 0;
         }
         #[cfg(not(irq_gicv2))]
-        let _ = (irq_id, source_cpu);
+        let _ = irq;
         true
     }
 

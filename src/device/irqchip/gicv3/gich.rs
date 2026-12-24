@@ -15,6 +15,7 @@
 //
 // GICv3 virtual CPU interface control (ICH_*_EL2) and List register values.
 use crate::arch::aarch64::sysreg::{read_sysreg, write_sysreg};
+use crate::device::irqchip::{HwIntId, Injection, IntId, Phys, VIntId};
 use bit_field::BitField;
 
 pub const ICH_HCR_UIE: u64 = 1 << 1;
@@ -24,12 +25,12 @@ pub const ICH_HCR_UIE: u64 = 1 << 1;
 pub struct IchLr(pub u64);
 
 impl IchLr {
-    pub fn new_pending(vintid: usize, is_hardware: bool) -> Self {
+    pub fn new_pending(injection: Injection) -> Self {
         let mut lr = Self(0);
-        lr.0.set_bits(0..32, vintid as u64);
+        lr.0.set_bits(0..32, injection.vid().raw() as u64);
         lr.0.set_bit(60, true);
-        if is_hardware {
-            lr.0.set_bits(32..45, vintid as u64); // pINTID
+        if let Some(pid) = injection.pid() {
+            lr.0.set_bits(32..45, pid.raw() as u64); // pINTID
             lr.0.set_bit(61, true); // HW
         }
         lr.set_pending(true);
@@ -44,16 +45,21 @@ impl IchLr {
         write_lr(index, self.0);
     }
 
-    pub fn vintid(self) -> usize {
-        self.0.get_bits(0..32) as usize
+    pub fn vintid(self) -> Option<VIntId> {
+        IntId::new(self.0.get_bits(0..32) as u32).map(VIntId::new)
     }
 
     pub fn is_hw(self) -> bool {
         self.0.get_bit(61)
     }
 
-    pub fn pintid(self) -> usize {
-        self.0.get_bits(32..45) as usize
+    pub fn pintid(self) -> Option<Phys<HwIntId>> {
+        if !self.is_hw() {
+            return None;
+        }
+        IntId::new(self.0.get_bits(32..45) as u32)
+            .and_then(HwIntId::new)
+            .map(Phys::new)
     }
 
     pub fn is_pending(self) -> bool {
