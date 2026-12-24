@@ -3,7 +3,7 @@ boards:
   rk3588-seaway: &seaway
     board_id: rk3588-seaway
     allowed_bids: [aarch64/rk3588-seaway, aarch64/rk3588-seaway-smoke]
-    power_cycle_allowed: true
+    power_cycle_allowed: false
     maintenance_reason: "misc requests boot-recovery with --wipe_all"
     mode: board
     serial: /dev/serial/by-id/usb-FTDI_FT232R_USB_UART_A50285BI-if00-port0
