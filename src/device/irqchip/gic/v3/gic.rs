@@ -14,8 +14,8 @@
 // Authors:
 //
 // Physical GICv3 interrupt entry: acknowledge, dispatch and deactivate.
+use super::icc::Icc;
 use super::lr::{handle_maintenance_interrupt, handle_passthrough_lpi, inject_irq};
-use crate::arch::aarch64::sysreg::{read_sysreg, write_sysreg};
 use crate::device::irqchip::{
     HwIntId, Injection, IntId, PIntId, Phys, HOST_DOORBELL_SGI, MAINTENANCE_INTERRUPT,
     VIRTUAL_TIMER,
@@ -33,7 +33,7 @@ pub fn gicv3_handle_irq_el1() {
             Ok(id) => id,
             Err(raw) => {
                 warn!("unexpected INTID {}", raw);
-                write_sysreg!(icc_eoir1_el1, raw as u64);
+                Icc::eoi_raw(raw);
                 continue;
             }
         };
@@ -96,16 +96,12 @@ pub fn gicv3_handle_irq_el1() {
 // `None` when nothing is pending (1023); `Err` for an INTID that names no
 // interrupt, such as 1020..1023.
 fn claim_irq() -> Option<Result<PIntId, u32>> {
-    let iar = read_sysreg!(icc_iar1_el1) as u32;
-    if iar == 0x3ff {
-        return None;
-    }
-    Some(IntId::try_from(iar).map(PIntId::new))
+    Icc::acknowledge().map(|claimed| claimed.map(PIntId::new))
 }
 
 fn deactivate_irq(id: PIntId) {
-    write_sysreg!(icc_eoir1_el1, id.raw() as u64);
+    Icc::eoi(id);
     if matches!(id.get(), IntId::Sgi(_) | IntId::Ppi(MAINTENANCE_INTERRUPT)) {
-        write_sysreg!(icc_dir_el1, id.raw() as u64);
+        Icc::dir(id);
     }
 }

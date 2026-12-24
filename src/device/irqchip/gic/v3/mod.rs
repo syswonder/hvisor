@@ -20,6 +20,7 @@ pub mod gicd;
 pub mod gich;
 pub mod gicr;
 pub mod gits;
+pub mod icc;
 pub mod lpi;
 pub mod lr;
 pub mod msix_backend;
@@ -37,6 +38,7 @@ use spin::{Lazy, Once};
 use self::gicd::{enable_gic_are_ns, GICD_ICACTIVER, GICD_ICENABLER};
 use self::gich::{list_regs_num, write_lr};
 use self::gicr::{enable_ipi, GICR_BASE_LAYOUT};
+use self::icc::Icc;
 use self::pending::{PendingIrqs, PENDING_VIRQS};
 use crate::arch::aarch64::sysreg::{read_sysreg, smc_arg1, write_sysreg};
 use crate::arch::zone::GicConfig;
@@ -166,15 +168,14 @@ pub fn gicc_init() {
     //TODO: add Redistributor init
     let sdei_ver = unsafe { smc_arg1!(0xc4000020) }; //sdei_check();
 
-    // Make ICC_EOIR1_EL1 provide priority drop functionality only. ICC_DIR_EL1 provides interrupt deactivation functionality.
-    let _ctlr = read_sysreg!(icc_ctlr_el1);
-    write_sysreg!(icc_ctlr_el1, 0x2);
+    // Make ICC_EOIR1_EL1 provide priority drop functionality only. ICC_DIR_EL1
+    // provides interrupt deactivation functionality.
+    Icc::set_ctlr(0x2);
     // Set Interrupt Controller Interrupt Priority Mask Register
-    let pmr = read_sysreg!(icc_pmr_el1);
-    write_sysreg!(icc_pmr_el1, 0xf0);
+    let pmr = Icc::pmr();
+    Icc::set_pmr(0xf0);
     // Enable group 1 irq
-    let _igrpen = read_sysreg!(icc_igrpen1_el1);
-    write_sysreg!(icc_igrpen1_el1, 0x1);
+    Icc::set_igrpen1(0x1);
 
     gicv3_clear_pending_irqs();
     let _vtr = read_sysreg!(ich_vtr_el2);

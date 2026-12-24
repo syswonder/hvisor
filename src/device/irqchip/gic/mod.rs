@@ -17,6 +17,8 @@
 mod intid;
 mod irq;
 use crate::cpu_data::this_zone;
+#[cfg(irq_gicv3)]
+use crate::device::irqchip::gic::v3::icc::Icc;
 use crate::error::HvResult;
 use crate::memory::{mmio_perform_access, MMIOAccess};
 pub(crate) use intid::*;
@@ -83,13 +85,12 @@ pub fn gic_send_event(cpu_id: u64, sgi: Phys<SgiId>) {
         */
 
         use crate::arch::cpu::cpuid_to_mpidr_affinity;
-        use crate::arch::sysreg::write_sysreg;
         let (aff3, aff2, aff1, aff0) = cpuid_to_mpidr_affinity(cpu_id);
         let target_list = 1 << aff0;
         let irm: u64 = 0 << 40;
         let sgi_id: u64 = (sgi.raw() as u64) << 24;
         let val: u64 = (aff1 << 16) | (aff2 << 32) | (aff3 << 48) | irm | sgi_id | target_list;
-        write_sysreg!(icc_sgi1r_el1, val);
+        Icc::write_sgi1r(val);
         debug!("write sgi sys value = {:#x}", val);
     }
     #[cfg(irq_gicv2)]
