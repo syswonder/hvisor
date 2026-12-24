@@ -14,6 +14,7 @@
 // Authors:
 //    Hangqi Ren <2572131118@qq.com>
 use crate::arch::zone::{GicConfig, Gicv2Config, HvArchZoneConfig};
+use crate::consts::MAX_CPU_NUM;
 use crate::device::irqchip::gic::v2::gicc::gicc_init;
 use crate::device::irqchip::gic::v2::gicc::GICC;
 use crate::device::irqchip::gic::v2::gicd::gicd_init;
@@ -24,8 +25,8 @@ use crate::platform::ROOT_ARCH_ZONE_CONFIG;
 use crate::zone::Zone;
 use spin::Once;
 
-// gicv2 support max 8 cpus
-pub(crate) const MAX_CPU_NUM: usize = 8;
+// SGI sources and GICD_ITARGETSR are 8-bit CPU masks.
+const _: () = assert!(MAX_CPU_NUM <= 8, "GICv2 supports at most 8 CPUs");
 
 // GIC Distributor Definition.
 pub mod gicd;

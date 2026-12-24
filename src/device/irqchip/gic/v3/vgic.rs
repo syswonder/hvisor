@@ -13,11 +13,11 @@
 //
 // Authors:
 //
-use super::gicd::GICD_LOCK;
 use super::lpi::pt_pintids_by_vintid;
 use super::lr::{clear_guest_sgi, lr_pending_sgi_mask};
 use super::CPU_UNUSED_GICR_BASE;
 use crate::arch::GuestEdge;
+use crate::device::irqchip::gic::restrict_bitmask_access;
 #[cfg(all(dwc_pcie, dwc_msi))]
 use crate::device::irqchip::Phys;
 use crate::device::irqchip::{
@@ -130,65 +130,6 @@ impl Zone {
             }
         }
     }
-}
-
-fn restrict_bitmask_access(
-    mmio: &mut MMIOAccess,
-    reg_index: usize,
-    bits_per_irq: usize,
-    is_poke: bool,
-    gicd_base: usize,
-) -> HvResult {
-    let zone = this_zone();
-    let zone_r = zone.read();
-    let mut access_mask: usize = 0;
-    /*
-     * In order to avoid division, the number of bits per irq is limited
-     * to powers of 2 for the moment.
-     */
-    let irqs_per_reg = 32 / bits_per_irq;
-    let irq_bits = (1 << bits_per_irq) - 1;
-    /* First, extract the first interrupt affected by this access */
-    let first_irq = reg_index * irqs_per_reg;
-
-    for irq in 0..irqs_per_reg {
-        if zone_r.irq_in_zone((first_irq + irq) as _) {
-            trace!("restrict visit irq {}", first_irq + irq);
-            access_mask |= irq_bits << (irq * bits_per_irq);
-        }
-    }
-
-    if !mmio.is_write {
-        /* Restrict the read value */
-        mmio_perform_access(gicd_base, mmio);
-        mmio.value &= access_mask;
-        return Ok(());
-    }
-
-    if !is_poke {
-        /*
-         * Modify the existing value of this register by first reading
-         * it into mmio->value
-         * Relies on a spinlock since we need two mmio accesses.
-         */
-        let access_val = mmio.value;
-
-        let _lock = GICD_LOCK.lock();
-
-        mmio.is_write = false;
-        mmio_perform_access(gicd_base, mmio);
-
-        mmio.is_write = true;
-        mmio.value &= !access_mask;
-        mmio.value |= access_val & access_mask;
-        mmio_perform_access(gicd_base, mmio);
-
-        // drop lock automatically here
-    } else {
-        mmio.value &= access_mask;
-        mmio_perform_access(gicd_base, mmio);
-    }
-    Ok(())
 }
 
 pub fn vgicv3_unused_redist_handler(mmio: &mut MMIOAccess, base: usize) -> HvResult {

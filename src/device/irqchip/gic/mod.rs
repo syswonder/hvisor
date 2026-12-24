@@ -16,6 +16,9 @@
 //! The GIC: `v2` and `v3`, and the code they share.
 mod intid;
 mod irq;
+use crate::cpu_data::this_zone;
+use crate::error::HvResult;
+use crate::memory::{mmio_perform_access, MMIOAccess};
 pub(crate) use intid::*;
 pub(crate) use irq::*;
 
@@ -98,4 +101,99 @@ pub fn gic_send_event(cpu_id: u64, sgi: Phys<SgiId>) {
 
 pub fn reg_range(base: usize, n: usize, size: usize) -> core::ops::Range<usize> {
     base..(base + n * size)
+}
+
+static GICD_LOCK: spin::Mutex<()> = spin::Mutex::new(());
+
+// Restricts a GICD access to the interrupts the zone owns. Supports word,
+// half-word and byte accesses.
+fn restrict_bitmask_access(
+    mmio: &mut MMIOAccess,
+    reg_index: usize,
+    bits_per_irq: usize,
+    is_poke: bool,
+    gicd_base: usize,
+) -> HvResult {
+    let zone = this_zone();
+    let zone_r = zone.read();
+    let mut access_mask: usize = 0;
+    /*
+     * In order to avoid division, the number of bits per irq is limited
+     * to powers of 2 for the moment.
+     */
+    let irqs_per_reg = 32 / bits_per_irq;
+    let irq_bits = (1 << bits_per_irq) - 1;
+    /* First, extract the first interrupt affected by this access */
+    let first_irq = reg_index * irqs_per_reg;
+    trace!("restrict_bitmask_access: first_irq: {}", first_irq);
+    trace!("mmio.address: {:#x}", mmio.address);
+    trace!("mmio.size: {:#x}", mmio.size);
+    trace!("mmio.value: {:#x}", mmio.value);
+    for irq in 0..irqs_per_reg {
+        if zone_r.irq_in_zone((first_irq + irq) as _) {
+            trace!("restrict visit irq {}", first_irq + irq);
+            access_mask |= irq_bits << (irq * bits_per_irq);
+        }
+    }
+
+    let mut other_mask: usize = 0;
+    for offset in 0..mmio.size {
+        other_mask |= 0xff << ((mmio.address + offset) % 4) * 8;
+    }
+    trace!(
+        "access_mask: {:#x}, other_mask: {:#x}",
+        access_mask,
+        other_mask
+    );
+
+    // Widen the access to the aligned word, and let through only the bytes
+    // accessed that belong to the zone's interrupts.
+    let offset = mmio.address & 0x3;
+    mmio.address = mmio.address & 0xfffffffc;
+    mmio.size = 4;
+    mmio.value <<= offset * 8;
+    access_mask = access_mask & other_mask;
+    trace!("mmio.iswrite: {}", mmio.is_write);
+    trace!(
+        "address: {:#x}, size: {:#x}, value: {:#x}, real_mask: {:#x}",
+        mmio.address,
+        mmio.size,
+        mmio.value,
+        access_mask
+    );
+
+    if !mmio.is_write {
+        /* Restrict the read value */
+        mmio_perform_access(gicd_base, mmio);
+        mmio.value &= access_mask;
+        mmio.value >>= offset * 8;
+        return Ok(());
+    }
+
+    if !is_poke {
+        trace!("is_poke is false");
+        /*
+         * Modify the existing value of this register by first reading
+         * it into mmio->value
+         * Relies on a spinlock since we need two mmio accesses.
+         */
+        let access_val = mmio.value;
+
+        let _lock = GICD_LOCK.lock();
+
+        mmio.is_write = false;
+        mmio_perform_access(gicd_base, mmio);
+
+        mmio.is_write = true;
+        mmio.value &= !access_mask;
+        mmio.value |= access_val & access_mask;
+        mmio_perform_access(gicd_base, mmio);
+
+        // drop lock automatically here
+    } else {
+        trace!("poke is true");
+        mmio.value &= access_mask;
+        mmio_perform_access(gicd_base, mmio);
+    }
+    Ok(())
 }

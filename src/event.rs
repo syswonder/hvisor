@@ -15,7 +15,7 @@
 //
 #![allow(unused)]
 #[cfg(virtio_pci)]
-use crate::device::irqchip::{inject_irq, Injection, IntId, SpiId, Virt};
+use crate::device::irqchip::{inject_irq, Injection, SpiId, Virt};
 use crate::{
     arch::cpu::this_cpu_id,
     arch::ipi::arch_notify_event,
@@ -129,13 +129,13 @@ fn handle_event(event: Option<usize>) -> bool {
         #[cfg(virtio_pci)]
         Some(IPI_EVENT_VIRTIO_PCI_CONFIG) => {
             const IRQ: SpiId = SpiId::from_const(IRQ_WAKEUP_VIRTIO_PCI_CONFIG as u32);
-            inject_irq(Injection::software(Virt::new(IntId::Spi(IRQ))));
+            inject_irq(Injection::software(Virt::new(IRQ)));
             true
         }
         #[cfg(virtio_pci)]
         Some(IPI_EVENT_VIRTIO_PCI_DATA) => {
             const IRQ: SpiId = SpiId::from_const(IRQ_WAKEUP_VIRTIO_PCI_DATA as u32);
-            inject_irq(Injection::software(Virt::new(IntId::Spi(IRQ))));
+            inject_irq(Injection::software(Virt::new(IRQ)));
             true
         }
         #[cfg(virtio_pci)]

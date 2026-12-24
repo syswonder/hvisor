@@ -15,7 +15,11 @@
 //
 //! How hvisor uses GIC INTIDs: how a virtual interrupt goes into a List
 //! register, and the INTIDs hvisor itself owns.
+#[cfg(irq_gicv2)]
+use super::intid::SpiId;
 use super::intid::{HwIntId, Phys, PpiId, SgiId, VIntId, Virt};
+#[cfg(irq_gicv2)]
+use super::v2::SgiSource;
 
 /// How a virtual interrupt is installed in a List register.
 #[derive(Clone, Copy, Debug)]
@@ -26,9 +30,8 @@ pub enum Injection {
         pid: Phys<HwIntId>,
     },
     /// HW=0: no physical interrupt is tied to the LR. The source may still be
-    /// hardware, e.g. a passthrough LPI, which has no active state. GICv2
-    /// SGIs need a source CPU and use `GichLr::new_pending_sgi()` instead.
-    Software { vid: VIntId },
+    /// hardware, e.g. a passthrough LPI, which has no active state.
+    Software(SoftwareVid),
 }
 
 impl Injection {
@@ -41,22 +44,73 @@ impl Injection {
         }
     }
 
-    pub const fn software(vid: VIntId) -> Self {
-        Self::Software { vid }
+    pub fn software(vid: impl Into<SoftwareVid>) -> Self {
+        Self::Software(vid.into())
     }
 
-    pub const fn vid(self) -> VIntId {
+    pub fn vid(self) -> VIntId {
         match self {
-            Self::Physical { vid, .. } => VIntId::new(vid.get().intid()),
-            Self::Software { vid } => vid,
+            Self::Physical { vid, .. } => vid.into(),
+            Self::Software(vid) => vid.into(),
         }
     }
 
     pub const fn pid(self) -> Option<Phys<HwIntId>> {
         match self {
             Self::Physical { pid, .. } => Some(pid),
-            Self::Software { .. } => None,
+            Self::Software(_) => None,
         }
+    }
+}
+
+/// The vINTID of a software LR.
+#[cfg(irq_gicv3)]
+pub type SoftwareVid = VIntId;
+
+/// The vINTID of a software LR. A GICv2 SGI LR also names its source CPU.
+#[cfg(irq_gicv2)]
+#[derive(Clone, Copy, Debug)]
+pub enum SoftwareVid {
+    Sgi { sgi: Virt<SgiId>, source: SgiSource },
+    Ppi(Virt<PpiId>),
+    Spi(Virt<SpiId>),
+}
+
+#[cfg(irq_gicv2)]
+impl From<SoftwareVid> for VIntId {
+    fn from(vid: SoftwareVid) -> Self {
+        match vid {
+            SoftwareVid::Sgi { sgi, .. } => sgi.into(),
+            SoftwareVid::Ppi(ppi) => ppi.into(),
+            SoftwareVid::Spi(spi) => spi.into(),
+        }
+    }
+}
+
+#[cfg(irq_gicv2)]
+impl From<Virt<HwIntId>> for SoftwareVid {
+    fn from(irq: Virt<HwIntId>) -> Self {
+        match irq.get() {
+            HwIntId::Ppi(ppi) => Self::Ppi(Virt::new(ppi)),
+            HwIntId::Spi(spi) => Self::Spi(Virt::new(spi)),
+        }
+    }
+}
+
+#[cfg(irq_gicv2)]
+impl From<Virt<SpiId>> for SoftwareVid {
+    fn from(spi: Virt<SpiId>) -> Self {
+        Self::Spi(spi)
+    }
+}
+
+// Only PPIs and SPIs convert: an SGI needs a source CPU, which a `VIntId` lacks, and GICv2 has no LPIs.
+#[cfg(irq_gicv2)]
+impl TryFrom<VIntId> for SoftwareVid {
+    type Error = VIntId;
+
+    fn try_from(vid: VIntId) -> Result<Self, VIntId> {
+        vid.hw().map(Self::from).ok_or(vid)
     }
 }
 
