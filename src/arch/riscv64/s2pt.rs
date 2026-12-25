@@ -67,8 +67,16 @@ pub fn stage2_mode_detect() {
     }
 }
 
+/// Flush all G-stage (stage-2) TLB entries on the current hart.
+///
+/// The bare `hfence.gvma` mnemonic assembles with rs1 = x0 and rs2 = x0,
+/// which the ISA defines as "invalidate all guest translations". Do NOT
+/// replace this with `riscv_h::asm::hfence_gvma(0, 0)`: that helper
+/// hard-codes the instruction word for `hfence.gvma a0, a1` and only loads
+/// its arguments into a0/a1, so passing (0, 0) invalidates only entries
+/// matching GPA == 0 and VMID == 0 instead of everything.
 #[inline(always)]
-unsafe fn hfence_gvma_all() {
+pub unsafe fn hfence_gvma_all() {
     core::arch::asm!("hfence.gvma");
 }
 
@@ -246,8 +254,7 @@ impl PagingInstr for S2PTInstr {
             // info!("flush TLB: hfence.gvma, hfence.vvma");
             let hgatp: usize = read_csr!(CSR_HGATP);
             info!("HGATP after activation: {:#x?}", hgatp);
-            // hfence_gvma_all();
-            riscv_h::asm::hfence_gvma(0, 0); // Flush all stage-2 TLB entries.
+            hfence_gvma_all(); // Flush all stage-2 TLB entries.
         }
     }
 

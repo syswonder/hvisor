@@ -600,7 +600,10 @@ impl VirtualIommuInner {
         }
         info!("gpm after unmap vIOMMU ddtp region: {:#x?}", gpm);
         // SAFETY: flush stage-2 translations after changing guest mappings.
-        unsafe { riscv_h::asm::hfence_gvma(0, 0) };
+        // riscv_h::asm::hfence_gvma(0, 0) is NOT a full flush: the macro's
+        // hard-coded instruction is `hfence.gvma a0, a1`, so it would only
+        // invalidate entries matching GPA == 0 && VMID == 0.
+        unsafe { crate::arch::riscv64::s2pt::hfence_gvma_all() };
         // Keep zone_id as 0 for now to preserve current behavior.
         zone_inner.mmio_region_register(ddt_gpa, VIOMMU_DDT1LVL_SIZE, viommu_ddt_emul_handler, 0);
         send_event_to_all(cpu_set, 0, IPI_EVENT_VCPU_RESUME);
