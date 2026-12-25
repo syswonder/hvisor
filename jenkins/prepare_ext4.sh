@@ -33,7 +33,7 @@ mkdir payload readback
 cp "$tool/output/hvisor" "$tool/output/hvisor.ko" \
     "$kdir/arch/$kernel_arch/boot/Image" "$platform/image/dts/zone1-linux.dtb" \
     "$platform/configs/zone1-linux.json" "$platform/configs/zone1-linux-virtio.json" \
-    "$platform/scripts/boot_zone1.sh" payload/
+    "$platform/scripts/boot_zone1.sh" "$workspace/jenkins/check_serial.sh" payload/
 chmod 755 payload/hvisor payload/boot_zone1.sh
 
 # Work on a sparse copy. debugfs can return success even if an individual
