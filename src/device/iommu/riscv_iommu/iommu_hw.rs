@@ -810,7 +810,11 @@ impl Iommu {
         // Make sure the ring buffer update (whether in normal or I/O memory) is
         //  completed and visible before signaling the tail doorbell to fetch
         //  the next command. 'fence ow, ow'
-        unsafe { core::arch::asm!("fence ow, ow", options(nomem, nostack)) };
+        // Do NOT add options(nomem) here: the fence exists to order memory
+        // accesses. Declaring this asm memory-free would let the compiler
+        // sink the queue-entry store above past the fence (even past the
+        // doorbell write below), letting the device fetch a stale command.
+        unsafe { core::arch::asm!("fence ow, ow", options(nostack)) };
         self.iommu().advance_cqt();
     }
 }
