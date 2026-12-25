@@ -3,16 +3,18 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import ipaddress
 import os
 import re
 import shlex
-import socket
 import signal
+import socket
 import subprocess
 import time
-from contextlib import nullcontext
+from collections.abc import Callable
+from contextlib import ExitStack
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from board_flow import (
     board_login,
@@ -26,10 +28,10 @@ from board_flow import (
     logs_dir,
     release_logs_ownership,
 )
-from board_lease import board_lease
+from board_lease import board_lease, check_board_binding
 from ci_config import get_bid_entry, load_ci, parse_bid
+from rk3588_fit import publish_fit
 from terminal import Terminal, TerminalCommandError, TerminalTimeoutError
-
 
 CaseFunc = Callable[[dict[str, Any], Terminal | None], int]
 
@@ -189,7 +191,10 @@ def zone0_start(cfg: dict[str, Any], term: Terminal | None) -> int:
             )
         return 0
     if cfg["mode"] == "board":
-        log_path = logs_dir(cfg) / "zone0_console.log"
+        log_name = "zone0_console.log"
+        if cfg.get("boot_source") in ("local_fit", "tftp_fit"):
+            log_name = cfg["bid"].replace("/", "__") + ".log"
+        log_path = logs_dir(cfg) / log_name
         log_path.write_text("", encoding="utf-8")
         board_term = build_terminal(cfg, log_path)
         board_term.open()
@@ -519,6 +524,90 @@ def load_runtime_config(args: argparse.Namespace) -> dict[str, Any]:
     if not cases:
         raise SystemExit(f"no test cases configured for bid '{args.bid}'")
 
+    boot_source = tests.get("boot_source", "tftp")
+    power_serial = str(tests.get("power_serial") or "").strip()
+    power_channel = tests.get("power_channel", 4)
+    uboot_cmds = tests.get("uboot_cmds") or []
+    local_fit = tests.get("local_fit") or {}
+    if boot_source not in ("tftp", "local_fit", "tftp_fit"):
+        raise SystemExit(f"{args.bid}: unknown boot_source {boot_source!r}")
+    if boot_source in ("local_fit", "tftp_fit"):
+        if mode != "board":
+            raise SystemExit(f"{args.bid}: FIT boot requires board mode")
+        channels = ("1", "2", "3", "4")
+        if not power_serial or str(tests.get("power_channel")) not in channels:
+            raise SystemExit(
+                f"{args.bid}: configure the verified power_serial and power_channel"
+            )
+        if not tests.get("serial") or not tests.get("uboot_ready_pattern"):
+            raise SystemExit(f"{args.bid}: configure the FIT serial console and prompt")
+    if boot_source == "tftp_fit":
+        fit = tests.get("tftp_fit") or {}
+        if (arch, board) != ("aarch64", "rk3588") or cases != ["zone0_start", "login"]:
+            raise SystemExit(
+                f"{args.bid}: TFTP FIT requires RK3588 zone0_start and login"
+            )
+        for key in ("host_ip", "board_ip", "board_netmask"):
+            default = "255.255.255.0" if key == "board_netmask" else ""
+            try:
+                ipaddress.IPv4Address(str(deploy.get(key, default)))
+            except ValueError as exc:
+                raise SystemExit(f"{args.bid}: invalid deploy.{key}") from exc
+        if (
+            not isinstance(fit, dict)
+            or not isinstance(fit.get("release_phy_reset"), bool)
+            or not isinstance(fit.get("disable_nodes"), list)
+            or not re.fullmatch(r"ethernet@[0-9a-f]+", str(fit.get("ethact", "")))
+            or not all(
+                re.fullmatch(r"[0-9a-f]{64}", str(fit.get(k, "")))
+                for k in ("kernel_sha256", "dtb_sha256")
+            )
+            or not all(
+                tests.get(k)
+                for k in (
+                    "zone0_image",
+                    "zone0_dtb",
+                    "uboot_interrupt_pattern",
+                    "uboot_autoboot_window",
+                    "zone0_ready_pattern",
+                )
+            )
+            or not Path(tests.get("tftp_dir") or "").is_absolute()
+        ):
+            raise SystemExit(f"{args.bid}: incomplete TFTP FIT configuration")
+        if (
+            not isinstance(uboot_cmds, list)
+            or len(uboot_cmds) != 4
+            or not all(isinstance(c, str) for c in uboot_cmds)
+            or [c.partition(" ")[0] for c in uboot_cmds]
+            != ["tftp", "crc32", "imxtract", "bootm"]
+            or "{host_ip}:{fit_path}" not in uboot_cmds[0]
+        ):
+            raise SystemExit(
+                f"{args.bid}: expected TFTP, CRC32, extract and boot commands"
+            )
+    if boot_source == "local_fit":
+        if not isinstance(local_fit, dict) or not (
+            re.fullmatch(r"/[A-Za-z0-9_./-]+", str(local_fit.get("path", "")))
+            and re.fullmatch(r"[0-9a-f]{64}", str(local_fit.get("sha256", "")))
+        ):
+            raise SystemExit(f"{args.bid}: local_fit requires a path and SHA-256")
+        if (
+            not isinstance(uboot_cmds, list)
+            or len(uboot_cmds) < 2
+            or not all(
+                isinstance(command, str) and command.strip() for command in uboot_cmds
+            )
+            or "{fit_path}" not in uboot_cmds[0]
+            or not tests.get("uboot_interrupt_pattern")
+        ):
+            raise SystemExit(
+                f"{args.bid}: configure local FIT U-Boot commands and interrupt pattern"
+            )
+        uboot_cmds = [
+            command.replace("{fit_path}", local_fit["path"]) for command in uboot_cmds
+        ]
+
     cell_root = Path.cwd()
     hvisor_tool_path = os.environ.get("HVISOR_TOOL_PATH", "").strip()
     if not hvisor_tool_path:
@@ -546,6 +635,11 @@ def load_runtime_config(args: argparse.Namespace) -> dict[str, Any]:
         "board": board,
         "mode": mode,
         "cases": cases,
+        "boot_source": boot_source,
+        "board_id": tests.get("board_id") or "",
+        "boards": ci.get("boards") or {},
+        "local_fit": local_fit,
+        "tftp_fit": tests.get("tftp_fit"),
         "workspace": cell_root,
         "hvisor_tool_path": hvisor_tool_path,
         "socket_path": str((cell_root / ".qemu" / "qemu.sock").resolve()),
@@ -555,17 +649,19 @@ def load_runtime_config(args: argparse.Namespace) -> dict[str, Any]:
         ),
         "zone0_image": str(tests.get("zone0_image") or kdir / "arch/arm64/boot/Image"),
         "zone0_dtbs": zone0_dtbs,
-        "power_serial": str(tests.get("power_serial", "")).strip(),
-        "power_channel": int(tests.get("power_channel", 4)),
+        "power_serial": power_serial,
+        "power_channel": int(power_channel),
         "baudrate": int(tests.get("baudrate", 1500000)),
         "uboot_cmd": str(tests.get("uboot_cmd", "")).strip(),
-        "uboot_cmds": tests.get("uboot_cmds") or [],
+        "uboot_cmds": uboot_cmds,
+        "uboot_interrupt_pattern": str(tests.get("uboot_interrupt_pattern") or ""),
         "uboot_ready_pattern": str(tests.get("uboot_ready_pattern", "")).strip(),
         "uboot_prompt_timeout": uboot_prompt,
         "uboot_step_timeout": uboot_step,
         "uboot_autoboot_window": float(tests.get("uboot_autoboot_window", 0.0)),
         "zone0_ready_pattern": str(tests.get("zone0_ready_pattern", "")).strip(),
         "zone0_shell_timeout": float(tests.get("zone0_shell_timeout", 180.0)),
+        "login_tools": tests.get("login_tools"),
         "zone1_iterations": int(tests.get("zone1_iterations", 1)),
         "zone1_boot_timeout": float(tests.get("zone1_boot_timeout", 60.0)),
         "zone1_io_timeout": float(tests.get("zone1_io_timeout", 120.0)),
@@ -589,7 +685,7 @@ def load_runtime_config(args: argparse.Namespace) -> dict[str, Any]:
         "zone1_dtb": str(deploy.get("zone1_dtb", "")).strip(),
         "scp_tmp_dir": scp_tmp_dir,
         "scp_tmp_file": f"{scp_tmp_dir}/f",
-        "retry_zone0": 2,
+        "retry_zone0": 2 if boot_source == "tftp" else 0,
         "retry_network": 2,
         "retry_zone1": 1,
     }
@@ -666,25 +762,45 @@ def main() -> int:
     board = cfg["mode"] == "board"
     if args.deploy_tftp and not board:
         raise SystemExit("--deploy-tftp requires board mode")
+    if cfg["boot_source"] in ("local_fit", "tftp_fit"):
+        if cfg["boot_source"] == "tftp_fit" and not args.deploy_tftp:
+            raise SystemExit("TFTP FIT requires --deploy-tftp")
+        if cfg["boot_source"] == "local_fit" and args.deploy_tftp:
+            raise SystemExit("--deploy-tftp is incompatible with local FIT boot")
     if board:
-        for sig in (signal.SIGTERM, signal.SIGINT):
-            signal.signal(sig, interrupt_board_run)
-    with board_lease(cfg) if board else nullcontext():
-        if args.deploy_tftp:
+        check_board_binding(cfg)
+    if cfg["boot_source"] in ("local_fit", "tftp_fit"):
+        console = Path(cfg["serial_port"])
+        relay = Path(cfg["power_serial"])
+        for device in (console, relay):
+            if not device.is_char_device():
+                raise SystemExit(f"board serial device unavailable: {device}")
+        if console.resolve() == relay.resolve():
+            raise SystemExit(
+                "board console and relay must use different serial devices"
+            )
+    with ExitStack() as stack:
+        if board:
+            for sig in (signal.SIGTERM, signal.SIGINT):
+                signal.signal(sig, interrupt_board_run)
+            stack.enter_context(board_lease(cfg))
+        if cfg["boot_source"] in ("local_fit", "tftp_fit"):
+            # Interactive serial tools do not participate in board_lease.
+            busy = subprocess.run(["fuser", "-s", cfg["serial_port"]], check=False)
+            if busy.returncode == 0:
+                raise SystemExit(f"board console is busy: {cfg['serial_port']}")
+        if cfg["boot_source"] == "tftp_fit":
+            stack.enter_context(publish_fit(cfg))
+        elif args.deploy_tftp:
             deploy_board_boot_files(cfg)
-        try:
-            return run_cases(cfg)
-        finally:
-            try:
-                if board:
-                    try:
-                        close_board_terminal(cfg)
-                    finally:
-                        board_power_off(cfg)
-                else:
-                    terminate_managed_process(cfg)
-            finally:
-                release_logs_ownership(cfg)
+        # Callbacks unwind before removing the published FIT and releasing the lease.
+        stack.callback(release_logs_ownership, cfg)
+        if board:
+            stack.callback(board_power_off, cfg)
+            stack.callback(close_board_terminal, cfg)
+        else:
+            stack.callback(terminate_managed_process, cfg)
+        return run_cases(cfg)
 
 
 if __name__ == "__main__":

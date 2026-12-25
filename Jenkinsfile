@@ -188,7 +188,7 @@ def compileMatrixCell() {
     def board = platformBoard(env.BID, bidCfg?.platform_board?.toString() ?: '')
     echo "Compile hvisor [BID=${env.BID}, ARCH=${arch}, BOARD=${board}]"
     sh kconfigSetupShell(arch, board)
-    if (arch != 'x86_64') {
+    if (arch != 'x86_64' && bidCfg.tests?.boot_source != 'tftp_fit') {
         sh """
             ${toolchainPathShell()}
             make dtb ARCH=${arch} BOARD=${board} BID=
@@ -279,10 +279,11 @@ def runMatrixTests() {
     def mode = (bidCfg.tests?.mode ?: '').toString().trim()
     echo "Run tests via ci_runner [BID=${env.BID}, mode=${mode}]"
     if (mode == 'board') {
+        def deployArg = bidCfg.tests.boot_source == 'local_fit' ? '' : '--deploy-tftp'
         sh """
             export TERM=\${TERM:-xterm}
             sudo -E python3 jenkins/ci_runner.py \
-                --bid "${env.BID}" --deploy-tftp
+                --bid "${env.BID}" ${deployArg}
         """
     } else {
         sh """
@@ -309,14 +310,28 @@ def runMatrixCell(String bid, Map profile) {
                 syncWorkspaceTo(matrixCellDir())
             }
             dir(matrixCellDir()) {
-                stage("${bid} / Compile") {
-                    compileMatrixCell()
-                }
-                stage("${bid} / Build hvisor-tool") {
-                    buildMatrixTool()
-                }
-                stage("${bid} / Prepare test") {
-                    prepareMatrixTest()
+                def bidCfg = getBidConfig(loadCiYaml(), bid)
+                if (bidCfg.tests.boot_source == 'local_fit') {
+                    echo "CI_BOARD_SMOKE [BID=${bid}]: using the preinstalled FIT"
+                } else {
+                    stage("${bid} / Compile") {
+                        compileMatrixCell()
+                    }
+                    if (bidCfg.tests.boot_source == 'tftp_fit') {
+                        stage("${bid} / Package FIT") {
+                            sh """
+                                ${toolchainPathShell()}
+                                python3 jenkins/rk3588_fit.py --bid "${bid}" --commit "\$(git rev-parse HEAD)"
+                            """
+                        }
+                    } else {
+                        stage("${bid} / Build hvisor-tool") {
+                            buildMatrixTool()
+                        }
+                        stage("${bid} / Prepare test") {
+                            prepareMatrixTest()
+                        }
+                    }
                 }
                 stage("${bid} / Run test cases") {
                     runMatrixTests()
@@ -413,22 +428,47 @@ def runMatrixWorker(String worker, String stateFile, Map setup) {
     }
 }
 
+def planIntegrationEntries(ci) {
+    def enabled = []
+    def maintenanceBids = []
+    for (def entry : ci.bids) {
+        def tests = entry?.tests
+        if (tests == null || tests.enabled == false) {
+            continue
+        }
+        def boardId = tests.board_id
+        if (boardId) {
+            def board = ci.boards?.get(boardId)
+            if (board == null) {
+                error("jenkins/ci.yaml BID " + entry.bid + " refers to unknown board " + boardId)
+            }
+            if (board.power_cycle_allowed != true) {
+                maintenanceBids.add((entry.bid ?: '').toString().trim())
+                continue
+            }
+        }
+        enabled.add(entry)
+    }
+    return [enabled: enabled, maintenanceBids: maintenanceBids]
+}
+
 def runBoundedMatrix() {
     def compileBids = sh(
         returnStdout: true,
         script: 'python3 jenkins/discover_platforms.py --format lines',
     ).readLines()
+    def plan = planIntegrationEntries(loadCiYaml())
     def bids = []
-    for (def entry : loadCiYaml().bids) {
-        if (entry?.tests != null) {
-            def bid = (entry.bid ?: '').toString().trim()
+    for (def entry : plan.enabled) {
+        def bid = (entry.bid ?: '').toString().trim()
+        if (entry.tests.boot_source != 'local_fit') {
             def arch = parseBid(bid).arch
             def board = platformBoard(bid, entry.platform_board?.toString() ?: '')
             if (!compileBids.contains("${arch}/${board}".toString())) {
                 error("jenkins/ci.yaml BID ${bid} maps to ${arch}/${board}, missing platform defconfig")
             }
-            bids.add(bid)
         }
+        bids.add(bid)
     }
 
     String resourceDir = ciResourceDir()
@@ -437,13 +477,14 @@ def runBoundedMatrix() {
     String metricsFile = "${resourceDir}/metrics.jsonl"
     sh "mkdir -p '${resourceDir}'"
     writeJSON file: "${resourceDir}/bids.json", json: bids
+    writeJSON file: "${resourceDir}/maintenance-bids.json", json: plan.maintenanceBids
 
     def outcome
     def report
     try {
         def setup = readJSON returnPojo: true, text: sh(
             returnStdout: true,
-            script: "python3 jenkins/ci_scheduler.py init --state '${stateFile}' --policy jenkins/resource_policy.json --bids '${resourceDir}/bids.json'",
+            script: "python3 jenkins/ci_scheduler.py init --state '${stateFile}' --policy jenkins/resource_policy.json --bids '${resourceDir}/bids.json' --maintenance-bids '${resourceDir}/maintenance-bids.json'",
         ).trim()
         echo "CI_RESOURCE_PROFILE: ${setup.profile.name}, slots=${setup.profile.slots}, cargo_jobs=${setup.profile.cargo_jobs}, validated=${setup.profile.validated}, available=${setup.available_mib} MiB"
         def workers = [:]

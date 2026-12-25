@@ -320,6 +320,7 @@ def parse_args() -> argparse.Namespace:
         if name == "init":
             command.add_argument("--policy", type=Path, required=True)
             command.add_argument("--bids", type=Path, required=True)
+            command.add_argument("--maintenance-bids", type=Path)
         if name in ("claim", "complete"):
             command.add_argument("--worker", required=True)
         if name == "complete":
@@ -345,6 +346,17 @@ def main() -> int:
         if args.command == "init":
             policy = load_policy(args.policy)
             bids = json.loads(args.bids.read_text(encoding="utf-8"))
+            if args.maintenance_bids:
+                held = json.loads(args.maintenance_bids.read_text(encoding="utf-8"))
+                if not isinstance(bids, list) or not isinstance(held, list):
+                    raise ResourceError(
+                        "expected BID lists for the queue and maintenance"
+                    )
+                # Reject unknown priorities and any BID listed in both inventories.
+                order_bids(bids + held, policy["priority_bids"])
+                policy["priority_bids"] = [
+                    bid for bid in policy["priority_bids"] if bid not in held
+                ]
             order_bids(bids, policy["priority_bids"])
             selected, observed = select_with_wait(policy)
             state = initial_state(bids, policy, selected, observed)
