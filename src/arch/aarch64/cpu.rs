@@ -260,7 +260,7 @@ pub fn mpidr_to_cpuid(mpidr: u64) -> u64 {
 
 pub fn try_mpidr_to_cpuid(mpidr: u64) -> Option<usize> {
     let mpidr = mpidr & MPIDR_MASK;
-    (0..MAX_CPU_NUM).find(|&i| BOARD_MPIDR_MAPPINGS[i] == mpidr)
+    BOARD_MPIDR_MAPPINGS.iter().position(|&m| m == mpidr)
 }
 
 pub fn cpuid_to_mpidr_affinity(cpuid: u64) -> (u64, u64, u64, u64) {

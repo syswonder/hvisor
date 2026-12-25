@@ -27,11 +27,11 @@ use smccc::{
     },
 };
 
-use super::cpu::{try_mpidr_to_cpuid, GeneralRegisters};
+use super::cpu::{mpidr_to_cpuid, try_mpidr_to_cpuid, GeneralRegisters, MPIDR_MASK};
 use crate::arch::sysreg::smc_call;
 use crate::zone::zone_error;
 use crate::{
-    arch::{cpu::mpidr_to_cpuid, ipi, sysreg::read_sysreg},
+    arch::{ipi, sysreg::read_sysreg},
     cpu_data::{get_cpu_data, this_cpu_data, this_zone, VcpuState},
     device::irqchip::gic_handle_irq,
     event::{send_event, IPI_EVENT_SHUTDOWN, IPI_EVENT_WAKEUP},
@@ -66,10 +66,9 @@ pub mod SmcType {
     pub const TOS_SC_END: u64 = 0x3F000000;
 }
 
-const ARM_SMCCC_VERSION_1_1: u64 = 0x10001;
-
 #[allow(unused)]
 const ARM_SMCCC_NOT_SUPPORTED: i64 = -1;
+const SMCCC_64_BIT: u32 = 1 << 30;
 
 extern "C" {
     fn _hyp_trap_vector();
@@ -372,7 +371,7 @@ fn handle_smc(regs: &mut GeneralRegisters) {
     //    cpu_data.id, code, arg0, arg1, arg2
     //);
     let result = match code & SMC_TYPE_MASK {
-        SmcType::ARCH_SC => handle_arch_smc(code, arg0, arg1, arg2),
+        SmcType::ARCH_SC => handle_arch_smc(code),
         SmcType::STANDARD_SC => match u32::try_from(code) {
             Ok(func_id) => match handle_psci_smc(func_id, arg0, arg1, arg2) {
                 Ok(result) => result,
@@ -401,9 +400,7 @@ fn handle_smc(regs: &mut GeneralRegisters) {
     arch_skip_instruction(regs); //skip the smc ins
 }
 
-fn psci_emulate_features_info(func_id: u64) -> Result<u64, PsciError> {
-    // Function IDs are 32-bit; anything wider cannot name a supported call.
-    let func_id = u32::try_from(func_id).map_err(|_| PsciError::NotSupported)?;
+fn psci_emulate_features_info(func_id: u32) -> Result<u64, PsciError> {
     match func_id {
         PSCI_VERSION
         | PSCI_CPU_SUSPEND_32
@@ -421,14 +418,19 @@ fn psci_emulate_features_info(func_id: u64) -> Result<u64, PsciError> {
 
 /// A pCPU id that belongs to the calling zone.
 ///
-/// Guests pass raw MPIDR values, so they are validated once at the PSCI entry
-/// point instead of being trusted by every handler.
+/// PSCI `target_cpu` / `target_affinity` arguments carry only the MPIDR
+/// affinity fields, with all non-affinity bits required to be zero. Validate
+/// the encoding and zone ownership once at the PSCI entry point instead of
+/// trusting guest arguments in every handler.
 struct ZoneCpuId(usize);
 
 impl TryFrom<u64> for ZoneCpuId {
     type Error = PsciError;
 
     fn try_from(mpidr: u64) -> Result<Self, Self::Error> {
+        if mpidr & !MPIDR_MASK != 0 {
+            return Err(PsciError::InvalidParameters);
+        }
         let cpu = try_mpidr_to_cpuid(mpidr).ok_or(PsciError::InvalidParameters)?;
         this_zone()
             .cpu_set()
@@ -438,7 +440,7 @@ impl TryFrom<u64> for ZoneCpuId {
     }
 }
 
-/// PSCI 1.1 only defines lowest affinity level 0 (`All`) for AFFINITY_INFO.
+/// PSCI 1.0+ deprecates affinity levels above 0; hvisor only supports level 0 (`All`).
 fn parse_affinity_level(raw: u64) -> Result<LowestAffinityLevel, PsciError> {
     (raw == 0)
         .then_some(LowestAffinityLevel::All)
@@ -513,7 +515,7 @@ fn psci_system_off() -> ! {
     let zone_id = zone.id();
     let is_root = is_this_root_zone();
 
-    for cpu_id in zone.read().cpu_set().iter_except(this_cpu_data().id) {
+    for cpu_id in zone.cpu_set().iter_except(this_cpu_data().id) {
         let target_cpu = get_cpu_data(cpu_id);
         let _lock = target_cpu.ctrl_lock.lock();
         target_cpu.vcpu.clear_irq_state();
@@ -538,6 +540,17 @@ fn psci_system_off() -> ! {
 }
 
 fn handle_psci_smc(func_id: u32, arg0: u64, arg1: u64, arg2: u64) -> Result<u64, PsciError> {
+    // Per SMCCC, SMC32 calls pass 32-bit arguments in W1-W3; ignore upper 32 bits.
+    let (arg0, arg1, arg2) = if func_id & SMCCC_64_BIT == 0 {
+        (
+            u64::from(arg0 as u32),
+            u64::from(arg1 as u32),
+            u64::from(arg2 as u32),
+        )
+    } else {
+        (arg0, arg1, arg2)
+    };
+
     match func_id {
         PSCI_VERSION => Ok(u32::from(Version { major: 1, minor: 1 }) as u64),
         PSCI_CPU_SUSPEND_32 | PSCI_CPU_SUSPEND_64 => {
@@ -551,7 +564,7 @@ fn handle_psci_smc(func_id: u32, arg0: u64, arg1: u64, arg2: u64) -> Result<u64,
             psci_affinity_info(arg0.try_into()?, parse_affinity_level(arg1)?)
         }
         PSCI_MIGRATE_INFO_TYPE => Ok(MigrateType::MigrationNotRequired as u64),
-        PSCI_FEATURES => psci_emulate_features_info(arg0),
+        PSCI_FEATURES => psci_emulate_features_info(arg0 as u32),
         PSCI_SYSTEM_RESET => psci_system_reset(),
         PSCI_SYSTEM_OFF => psci_system_off(),
         _ => {
@@ -561,13 +574,13 @@ fn handle_psci_smc(func_id: u32, arg0: u64, arg1: u64, arg2: u64) -> Result<u64,
     }
 }
 
-fn handle_arch_smc(code: u64, _arg0: u64, _arg1: u64, _arg2: u64) -> u64 {
+fn handle_arch_smc(code: u64) -> u64 {
     let Ok(func_id) = u32::try_from(code) else {
         warn!("unsupported ARM smc service {:#x?}", code);
         return ARM_SMCCC_NOT_SUPPORTED as u64;
     };
     match func_id {
-        arch::SMCCC_VERSION => ARM_SMCCC_VERSION_1_1,
+        arch::SMCCC_VERSION => u32::from(arch::Version { major: 1, minor: 1 }) as u64,
         arch::SMCCC_ARCH_FEATURES => ARM_SMCCC_NOT_SUPPORTED as u64,
         _ => {
             warn!("unsupported ARM smc service {:#x?}", code);
