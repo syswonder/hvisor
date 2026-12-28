@@ -6,10 +6,17 @@ import re
 import tempfile
 import unittest
 import zlib
+from contextlib import nullcontext
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
-from board_flow import boot_board_zone0_with_retry
+from board_flow import (
+    board_zone_list_shows_running,
+    board_zone1_start,
+    boot_board_zone0_with_retry,
+    pull_zone1_tftp,
+    zone1_session,
+)
 from ci_config import load_ci
 from ci_runner import load_runtime_config, main
 from rk3588_fit import publish_fit
@@ -118,7 +125,9 @@ class TftpFitTests(unittest.TestCase):
 
     def stage(self):
         data = b"one verified fit"
+        guest = b"one verified guest"
         meta = {
+            "zone1_bundle_sha256": hashlib.sha256(guest).hexdigest(),
             "build": os.environ.get("BUILD_TAG", ""),
             "marker": "hv-aaaaaaaaaaaa-bbbbbbbbbbbb-cccccccccccc",
             "hvisor_sha256": "b" * 64,
@@ -132,7 +141,99 @@ class TftpFitTests(unittest.TestCase):
         staging = self.workspace / ".tftp-staging"
         staging.mkdir()
         (staging / "fitImage").write_bytes(data)
+        (staging / "zone1.tgz").write_bytes(guest)
         return meta
+
+    def test_wrong_guest_is_never_published(self):
+        cfg = self.config()
+        self.stage()
+        (self.workspace / ".tftp-staging/zone1.tgz").write_bytes(b"another build")
+        path = Path(cfg["tftp_dir"])
+        path.parent.mkdir()
+        with self.assertRaisesRegex(ValueError, "Zone 1 bundle"), publish_fit(cfg):
+            self.fail("mismatched guest published")
+        self.assertEqual(list(path.iterdir()), [])
+
+    def test_transfer_verifies_before_unpacking(self):
+        cfg = self.config()
+        cfg.update(zone1_path="seaway/run-1/zone1.tgz", fit_meta=self.stage())
+        commands = []
+
+        def run(term, cmd, **kwargs):
+            commands.append(cmd)
+            if "sha256sum" in cmd:
+                raise TerminalCommandError("bad digest")
+            return "ok"
+
+        with (
+            patch("board_flow.board_run_check", side_effect=run),
+            patch("board_flow.board_run", side_effect=lambda t, c: (0, run(t, c))),
+            self.assertRaisesRegex(TerminalCommandError, "bad digest"),
+        ):
+            pull_zone1_tftp(cfg, None)
+        self.assertTrue(any("ping -I eth1" in cmd for cmd in commands))
+        self.assertIn(cfg["zone1_path"], commands[-2])
+        self.assertIn(cfg["fit_meta"]["zone1_bundle_sha256"], commands[-1])
+        self.assertFalse(any("tar x" in cmd for cmd in commands))
+
+    def test_running_root_zone_cannot_mask_a_failed_guest(self):
+        output = "| 0 | 0,1 | root-linux | running |\n| 1 | 2,3 | linux2 | error |"
+        with (
+            patch("board_flow.board_run", return_value=(2, output)),
+            self.assertRaises(TerminalCommandError),
+        ):
+            board_zone_list_shows_running(None)
+
+    def test_guest_needs_its_own_current_marker(self):
+        cfg = self.config()
+        cfg["fit_meta"] = self.stage()
+        term = Mock()
+        term.zone1_console.return_value = nullcontext()
+        term.run.side_effect = [(0, ""), (0, "previous-build\r\n")]
+        with (
+            self.assertRaisesRegex(TerminalCommandError, "Zone 1 build marker"),
+            zone1_session(cfg, term, "/dev/pts/1"),
+        ):
+            self.fail("stale guest accepted")
+
+    def test_verified_script_runs_without_replaying_uart_echo(self):
+        cfg = self.config()
+        cfg["zone1_work_dir"] = "/run/hv-01234567"
+        term = Mock()
+        term.pts_paths.return_value = set()
+        term.wait_for_new_pty.return_value = "/dev/pts/3"
+        term.tail_since.return_value = "guest output"
+        with (
+            patch("board_flow.board_run_check") as run,
+            patch(
+                "board_flow.board_run",
+                return_value=(2, "| 1 | 2,3 | linux2 | running |"),
+            ),
+            patch("board_flow.zone1_session", return_value=nullcontext()) as session,
+            patch("board_flow.run_boot_script_lines") as replay,
+        ):
+            self.assertEqual(board_zone1_start(cfg, term), 0)
+        replay.assert_not_called()
+        run.assert_any_call(term, "sh -e ./boot_zone1.sh", timeout=120)
+        session.assert_called_once_with(cfg, term, "/dev/pts/3")
+        self.assertEqual(
+            (self.workspace / "logs/zone1_inner_serial.log").read_text(), "guest output"
+        )
+
+    def test_ping_failure_stops_before_download(self):
+        cfg = self.config()
+        with (
+            patch("board_flow.board_run_check") as run,
+            patch("board_flow.board_run", return_value=(1, "100% packet loss")),
+            self.assertRaisesRegex(TerminalCommandError, "Linux ping"),
+        ):
+            pull_zone1_tftp(cfg, None)
+        self.assertFalse(
+            any("busybox tftp" in call.args[1] for call in run.call_args_list)
+        )
+        self.assertIn(
+            "100% packet loss", (self.workspace / "logs/deploy_ping.log").read_text()
+        )
 
     def config_with_test_devices(self):
         cfg = self.config()
@@ -199,6 +300,9 @@ class TftpFitTests(unittest.TestCase):
         def record(event):
             target = directory.parent / cfg["fit_path"]
             self.assertEqual(target.read_bytes(), b"one verified fit")
+            guest = directory.parent / cfg["zone1_path"]
+            self.assertEqual(guest.parent, target.parent)
+            self.assertEqual(guest.read_bytes(), b"one verified guest")
             events.append(event)
 
         def fail(_cfg):

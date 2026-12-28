@@ -7,7 +7,9 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
+import tarfile
 import tempfile
 import uuid
 import zlib
@@ -17,6 +19,80 @@ from pathlib import Path
 from typing import Any
 
 from ci_config import get_bid_entry, load_ci
+
+
+def pack_zone1(workspace: Path, tests: dict[str, Any], work: Path, marker: str) -> str:
+    """Build the RAM-only guest from the RK3588 platform and this cell's tools."""
+    root = work / "zone1"
+    root.mkdir()
+    platform = workspace / "platform/aarch64/rk3588"
+    tools = workspace / "hvisor-tool/output"
+    guest = Path(tests["zone1_image"]).read_bytes()
+    if (
+        not guest
+        or hashlib.sha256(guest).hexdigest() != tests["tftp_fit"]["zone1_sha256"]
+    ):
+        raise ValueError("SEAWAY Zone 1 kernel mismatch")
+    (root / "Image-zone1").write_bytes(guest)
+    for name in ("hvisor", "hvisor.ko"):
+        shutil.copy(tools / name, root / name)
+    shutil.copy(workspace / "jenkins/check_serial.sh", root)
+    shutil.copy(workspace / "jenkins/rk3588_zone1.sh", root / "boot_zone1.sh")
+
+    # The guest has an initramfs. Keep only guest RAM and the virtio console.
+    cfg = json.loads((platform / "configs/zone1-linux.json").read_text())
+    backend = json.loads((platform / "configs/zone1-linux-virtio.json").read_text())
+    (zone,) = backend["zones"]
+    (console,) = [d for d in zone["devices"] if d["type"] == "console"]
+    zone["devices"] = [console]
+    (ram,) = [r for r in cfg["memory_regions"] if r["physical_start"] == "0x50000000"]
+    (mmio,) = [
+        r for r in cfg["memory_regions"] if r["physical_start"] == console["addr"]
+    ]
+    if ram["size"] != "0x25000000" or cfg["cpus"] != [2, 3]:
+        raise ValueError("unexpected RK3588 guest memory or CPU assignment")
+    cfg.update(
+        memory_regions=[ram, mmio],
+        interrupts=[console["irq"]],
+        kernel_filepath="./Image-zone1",
+    )
+    (root / "zone1-linux.json").write_text(json.dumps(cfg))
+    (root / "zone1-linux-virtio.json").write_text(json.dumps(backend))
+
+    dtb = root / "zone1-linux.dtb"
+    subprocess.run(
+        [
+            "dtc",
+            "-I",
+            "dts",
+            "-O",
+            "dtb",
+            "-o",
+            dtb,
+            platform / "image/dts/zone1-linux.dts",
+        ],
+        check=True,
+    )
+    subprocess.run(["fdtput", "-r", dtb, "/virtio_mmio@ff9d0000"], check=True)
+    subprocess.run(
+        [
+            "fdtput",
+            "-ts",
+            dtb,
+            "/chosen",
+            "bootargs",
+            "console=hvc0 rdinit=/init cpuidle.off=1",
+        ],
+        check=True,
+    )
+    subprocess.run(
+        ["fdtput", "-ts", dtb, "/chosen", "hvisor,ci-guest", marker], check=True
+    )
+    archive = workspace / ".tftp-staging/zone1.tgz"
+    with tarfile.open(archive, "w:gz") as out:
+        for path in sorted(root.iterdir()):
+            out.add(path, arcname=path.name)
+    return hashlib.sha256(archive.read_bytes()).hexdigest()
 
 
 def pack_fit(
@@ -92,6 +168,17 @@ def pack_fit(
                 raise ValueError(f"FIT payload mismatch: {name}")
             (work / "payload").unlink()
         dtb_digest = hashlib.sha256(dtb.read_bytes()).hexdigest()
+        if "zone1_start" in tests.get("cases", []):
+            reservation = "/reserved-memory/nonroot@40000000"
+            cells = subprocess.check_output(
+                ["fdtget", "-tx", dtb, reservation, "reg"], text=True
+            )
+            if cells.split() != ["0", "40000000", "0", "40000000"]:
+                raise ValueError("Zone 1 RAM is not reserved")
+            subprocess.run(["fdtget", dtb, reservation, "no-map"], check=True)
+            bundle_sha = pack_zone1(workspace, tests, work, marker)
+        else:
+            bundle_sha = None
         image = (work / "fitImage").read_bytes()
         (work / "fitImage").replace(staging / "fitImage")
 
@@ -106,6 +193,7 @@ def pack_fit(
         "dtb_sha256": dtb_digest,
         "hv_end": hex(hv_end),
         "fit_sha256": hashlib.sha256(image).hexdigest(),
+        "zone1_bundle_sha256": bundle_sha,
         "size": len(image),
         "crc32": f"{zlib.crc32(image):08x}",
     }
@@ -139,6 +227,16 @@ def publish_fit(cfg: dict[str, Any]) -> Iterator[None]:
         path = Path(tmp) / "fitImage"
         path.write_bytes(image)
         path.chmod(0o644)
+        if "zone1_start" in cfg["cases"]:
+            bundle = (workspace / ".tftp-staging/zone1.tgz").read_bytes()
+            if not bundle or hashlib.sha256(bundle).hexdigest() != meta.get(
+                "zone1_bundle_sha256"
+            ):
+                raise ValueError("staged Zone 1 bundle does not match this build")
+            guest = path.with_name("zone1.tgz")
+            guest.write_bytes(bundle)
+            guest.chmod(0o644)
+            cfg["zone1_path"] = str(guest.relative_to(directory.parent))
         path.parent.chmod(0o755)
         cfg["fit_path"] = str(path.relative_to(directory.parent))
         cfg["fit_meta"] = meta

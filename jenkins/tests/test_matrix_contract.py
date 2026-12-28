@@ -72,7 +72,13 @@ class MatrixContractTests(unittest.TestCase):
         self.assertEqual(entry["tests"]["power_channel"], 3)
         self.assertEqual(entry["tests"]["mode"], "board")
         self.assertEqual(entry["tests"]["boot_source"], "tftp_fit")
-        self.assertEqual(entry["tests"]["cases"], ["zone0_start", "login"])
+        self.assertEqual(smoke["cases"], ["zone0_start", "login"])
+        self.assertEqual(
+            entry["tests"]["cases"],
+            ["zone0_start", "login", "network_and_trans", "zone1_start"],
+        )
+        self.assertTrue(entry["tests"]["zone1_commands"])
+        self.assertEqual(entry["tests"]["deploy"]["board_iface"], "eth1")
 
 
 if __name__ == "__main__":

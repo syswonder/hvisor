@@ -85,15 +85,25 @@ bids:
 
   - bid: aarch64/rk3588-seaway
     platform_board: rk3588
+    build_args:
+      - KDIR=/home/light/DEMO/syswonder/test_img/aarch64/rk3588-seaway/dual/kdir
     tests:
       <<: *seaway
       enabled: true
       boot_source: tftp_fit
+      cases: [zone0_start, login, network_and_trans, zone1_start]
+      login_tools: [id, sha256sum, systemctl, sync, ip, ping, busybox, tar, insmod, stty, timeout, seq]
+      zone1_commands:
+        - 'test "$(uname -m)" = aarch64'
+        - 'test "$(cat /sys/devices/system/cpu/online)" = 0-1'
+        - 'test -c /dev/hvc0 && grep -q rdinit=/init /proc/cmdline'
       tftp_dir: /home/light/tftp/rk3588-seaway
-      zone0_image: /home/light/DEMO/syswonder/test_img/aarch64/rk3588-seaway/Image
+      zone0_image: /home/light/DEMO/syswonder/test_img/aarch64/rk3588-seaway/dual/Image
+      zone1_image: /home/light/DEMO/syswonder/test_img/aarch64/rk3588-seaway/dual/Image-zone1
       zone0_dtb: /home/light/DEMO/syswonder/test_img/aarch64/rk3588-seaway/root.dtb
       tftp_fit:
-        kernel_sha256: 2b313b2ebcfaedd39a9200c6d9eaa5b243f182d8c46e43163cb5a417620ebd27
+        kernel_sha256: 6cef34f6df61e40df54eafb962d6c40a6bf95ed7e9d04cf471119a13e85115b3
+        zone1_sha256: d1c231dee4bf5cd41d7e056fdf1af1c21cd815485fe5b9a4c1bbd466f01107bf
         dtb_sha256: 458baf3e303bcb5635727c010f04955d80f173020e654ee3aab012d1774118d7
         # The stock DTB exposes ITS, PCIe and Mali MMIO absent from rk3588/board.rs.
         # These edits apply only to the outgoing Zone 0 DTB.

@@ -1,6 +1,8 @@
 import hashlib
+import json
 import shutil
 import subprocess
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -42,6 +44,62 @@ class FitPackagingTests(unittest.TestCase):
 
     def pack(self, raw=b"this PR", end=0x5000000):
         return pack_fit(self.root, self.config, raw, end, "a" * 40)
+
+    def test_zone1_requires_reserved_ram_and_pinned_initramfs(self):
+        self.config["cases"] = ["zone1_start"]
+        self.config["zone1_image"] = str(self.kernel)
+        pins = self.config["tftp_fit"]
+        pins["zone1_sha256"] = "0" * 64
+        node = "/reserved-memory/nonroot@40000000"
+        subprocess.run(["fdtput", "-c", self.dtb, node], check=True)
+        subprocess.run(
+            ["fdtput", "-tx", self.dtb, node, "reg", "0", "40000000", "0", "1000"],
+            check=True,
+        )
+        pins["dtb_sha256"] = hashlib.sha256(self.dtb.read_bytes()).hexdigest()
+        with self.assertRaisesRegex(ValueError, "not reserved"):
+            self.pack()
+        subprocess.run(
+            ["fdtput", "-tx", self.dtb, node, "reg", "0", "40000000", "0", "40000000"],
+            check=True,
+        )
+        subprocess.run(["fdtput", self.dtb, node, "no-map"], check=True)
+        pins["dtb_sha256"] = hashlib.sha256(self.dtb.read_bytes()).hexdigest()
+        with self.assertRaisesRegex(ValueError, "kernel mismatch"):
+            self.pack()
+
+        pins["zone1_sha256"] = pins["kernel_sha256"]
+        repo = Path(__file__).resolve().parents[2]
+        for directory in ["jenkins", "platform"]:
+            (self.root / directory).symlink_to(repo / directory)
+        tools = self.root / "hvisor-tool/output"
+        tools.mkdir(parents=True)
+        for name in ("hvisor", "hvisor.ko"):
+            (tools / name).write_bytes(b"current checkout")
+        meta = self.pack()
+        bundle = self.root / ".tftp-staging/zone1.tgz"
+        self.assertEqual(
+            hashlib.sha256(bundle.read_bytes()).hexdigest(), meta["zone1_bundle_sha256"]
+        )
+        with tarfile.open(bundle) as archive:
+            self.assertEqual(
+                archive.extractfile("hvisor.ko").read(), b"current checkout"
+            )
+            guest = json.load(archive.extractfile("zone1-linux.json"))
+            self.assertEqual(guest["cpus"], [2, 3])
+            self.assertEqual(
+                [r["type"] for r in guest["memory_regions"]], ["ram", "virtio"]
+            )
+            config = json.load(archive.extractfile("zone1-linux-virtio.json"))
+            self.assertEqual(
+                [d["type"] for d in config["zones"][0]["devices"]], ["console"]
+            )
+            dtb = self.root / "guest.dtb"
+            dtb.write_bytes(archive.extractfile("zone1-linux.dtb").read())
+        marker = subprocess.check_output(
+            ["fdtget", dtb, "/chosen", "hvisor,ci-guest"], text=True
+        )
+        self.assertEqual(marker.strip(), meta["marker"])
 
     def test_packed_fit_contains_this_raw_payload_and_boot_marker(self):
         meta = self.pack()

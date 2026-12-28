@@ -27,6 +27,7 @@ from board_flow import (
     logs_dir,
     release_logs_ownership,
     zone1_session,
+    zone_list_shows_running,
 )
 from board_lease import board_lease, check_board_binding
 from ci_config import bid_log_name, get_bid_entry, load_ci, parse_bid
@@ -66,17 +67,6 @@ def terminate_managed_process(cfg: dict[str, Any]) -> None:
             os.killpg(proc.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
-
-
-def zone_list_shows_running(output: str, zone_name: str = "linux2") -> None:
-    """hvisor-tool zone list returns zone count as exit code; validate output instead."""
-    for line in output.splitlines():
-        columns = [column.strip() for column in line.strip().strip("|").split("|")]
-        if len(columns) == 4 and columns[2] == zone_name and columns[3] == "running":
-            return
-    raise TerminalCommandError(
-        f"zone list missing running {zone_name!r}:\n{output.strip()}"
-    )
 
 
 def run_and_print_quiet(
@@ -398,9 +388,14 @@ def load_runtime_config(args: argparse.Namespace) -> dict[str, Any]:
             raise SystemExit(f"{args.bid}: configure the FIT serial console and prompt")
     if boot_source == "tftp_fit":
         fit = tests.get("tftp_fit") or {}
-        if (arch, board) != ("aarch64", "rk3588") or cases != ["zone0_start", "login"]:
+        if (arch, board) != ("aarch64", "rk3588") or cases != [
+            "zone0_start",
+            "login",
+            "network_and_trans",
+            "zone1_start",
+        ]:
             raise SystemExit(
-                f"{args.bid}: TFTP FIT requires RK3588 zone0_start and login"
+                f"{args.bid}: expected RK3588 boot, login, transfer and Zone 1 in order"
             )
         for key in ("host_ip", "board_ip", "board_netmask"):
             default = "255.255.255.0" if key == "board_netmask" else ""
@@ -411,16 +406,19 @@ def load_runtime_config(args: argparse.Namespace) -> dict[str, Any]:
         if (
             not isinstance(fit, dict)
             or not isinstance(fit.get("release_phy_reset"), bool)
+            or not re.fullmatch(r"eth[01]", str(deploy.get("board_iface", "")))
             or not isinstance(fit.get("disable_nodes"), list)
             or not re.fullmatch(r"ethernet@[0-9a-f]+", str(fit.get("ethact", "")))
             or not all(
                 re.fullmatch(r"[0-9a-f]{64}", str(fit.get(k, "")))
-                for k in ("kernel_sha256", "dtb_sha256")
+                for k in ("kernel_sha256", "dtb_sha256", "zone1_sha256")
             )
             or not all(
                 tests.get(k)
                 for k in (
                     "zone0_image",
+                    "zone1_image",
+                    "zone1_commands",
                     "zone0_dtb",
                     "uboot_interrupt_pattern",
                     "uboot_autoboot_window",
@@ -556,7 +554,7 @@ def load_runtime_config(args: argparse.Namespace) -> dict[str, Any]:
         "scp_tmp_file": f"{scp_tmp_dir}/f",
         "retry_zone0": 2 if boot_source == "tftp" else 0,
         "retry_network": 2,
-        "retry_zone1": 1,
+        "retry_zone1": 0 if boot_source == "tftp_fit" else 1,
     }
 
 

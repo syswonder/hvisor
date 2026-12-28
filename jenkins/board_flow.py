@@ -904,16 +904,24 @@ def parse_boot_script_lines(content: str) -> list[str]:
     return lines
 
 
+def zone_list_shows_running(output: str, zone_name: str = "linux2") -> None:
+    """hvisor-tool zone list returns zone count as exit code; validate output instead."""
+    for line in output.splitlines():
+        columns = [column.strip() for column in line.strip().strip("|").split("|")]
+        if len(columns) == 4 and columns[2] == zone_name and columns[3] == "running":
+            return
+    raise TerminalCommandError(
+        f"zone list missing running {zone_name!r}:\n{output.strip()}"
+    )
+
+
 def board_zone_list_shows_running(
     term: Terminal,
     zone_name: str = "linux2",
 ) -> None:
     # hvisor-tool returns zone count (non-zero) from zone list; validate output instead.
     _, out = board_run(term, "./hvisor zone list", timeout=15.0)
-    if zone_name not in out or "running" not in out:
-        raise TerminalCommandError(
-            f"zone list missing running {zone_name!r}:\n{out.strip()}"
-        )
+    zone_list_shows_running(out, zone_name)
 
 
 def boot_line_command(work_dir: str, line: str) -> str:
@@ -951,6 +959,15 @@ def zone1_session(cfg: dict[str, Any], term: Terminal, pts: str) -> Iterator[Non
         else:
             raise TerminalTimeoutError("Zone 1 did not respond to a shell command")
 
+        if cfg.get("boot_source") == "tftp_fit":
+            rc, stamp = term.run(
+                "zone1-marker",
+                r"tr '\000' '\n' < /proc/device-tree/chosen/hvisor,ci-guest",
+                timeout=timeout,
+            )
+            if rc or cfg["fit_meta"]["marker"] not in stamp.splitlines():
+                raise TerminalCommandError("wrong Zone 1 build marker")
+            print(f"[board] verified Zone 1: {cfg['fit_meta']['marker']}", flush=True)
         for command in cfg["zone1_commands"]:
             rc, _ = term.run("zone1-command", command, timeout=timeout)
             if rc != 0:
@@ -1000,8 +1017,42 @@ def board_login(cfg: dict[str, Any], term: Terminal) -> int:
     return 0
 
 
+def pull_zone1_tftp(cfg: dict[str, Any], term: Terminal) -> None:
+    """Fetch the current cell's guest over the Linux interface, without SSH keys."""
+    iface = shlex.quote(cfg["board_iface"])
+    host = cfg["host_ip"]
+    addr = cfg["board_ip"]
+    prefix = netmask_prefix(cfg["board_netmask"])
+    board_run_check(term, f"ip link set {iface} up")
+    board_run_check(term, f"ip addr replace {addr}/{prefix} dev {iface}")
+    # A second, disconnected NIC can retain the same subnet from the stock OS.
+    board_run_check(term, f"ip route replace {host}/32 dev {iface} src {addr}")
+    board_run_check(term, f"ip route get {host} | grep -F 'dev {iface} '")
+    rc, output = board_run(term, f"ping -I {iface} -c 3 -W 3 {host}")
+    save_case_log(cfg, "deploy_ping.log", output)
+    if rc:
+        board_run(term, f"ip -s link show {iface}; ip neigh show {host}")
+        board_run(term, "grep -E 'eth[01]|fe1b0000|fe1c0000' /proc/interrupts")
+        raise TerminalCommandError(f"Linux ping to {host} via {iface} failed")
+    directory = "/run/hv-" + uuid.uuid4().hex[:8]
+    board_run_check(term, f"mkdir -m 700 {directory} && cd {directory}")
+    remote = shlex.quote(cfg["zone1_path"])
+    board_run_check(
+        term, f"timeout 90 busybox tftp -g -r {remote} -l z.tgz {host}", timeout=100
+    )
+    digest = cfg["fit_meta"]["zone1_bundle_sha256"]
+    board_run_check(term, f"echo '{digest}  z.tgz' | sha256sum -c -")
+    # Zone 0's RTC can lag the build host. Use the extraction time on tmpfs.
+    board_run_check(term, "tar xzmf z.tgz && test -x ./hvisor")
+    cfg["zone1_work_dir"] = directory
+    print(f"[network] verified Zone 1 archive on {iface}: {digest}", flush=True)
+
+
 def board_network_and_trans(cfg: dict[str, Any], term: Terminal) -> int:
     def run_trans() -> None:
+        if cfg.get("boot_source") == "tftp_fit":
+            pull_zone1_tftp(cfg, term)
+            return
         setup_board_network(cfg, term)
         pull_to_tmp_and_install(cfg, term)
 
@@ -1039,7 +1090,12 @@ def board_zone1_start(cfg: dict[str, Any], term: Terminal) -> int:
     def run_zone1() -> None:
         board_run_check(term, f"cd {shlex.quote(work_dir)}", timeout=15.0)
         previous = term.pts_paths()
-        run_boot_script_lines(cfg, term)
+        if cfg.get("boot_source") == "tftp_fit":
+            # The checked archive contains a self-contained script. Serial output
+            # can include bracketed-paste escapes and asynchronous kernel logs.
+            board_run_check(term, "sh -e ./boot_zone1.sh", timeout=120)
+        else:
+            run_boot_script_lines(cfg, term)
         board_zone_list_shows_running(term, str(cfg.get("zone1_name", "linux2")))
         pts = term.wait_for_new_pty(previous, timeout=cfg["zone1_boot_timeout"])
         offset = term.offset()

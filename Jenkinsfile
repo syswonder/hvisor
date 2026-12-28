@@ -317,6 +317,9 @@ def runMatrixCell(String bid, Map profile) {
                     stage("${bid} / Compile") {
                         compileMatrixCell()
                     }
+                    stage("${bid} / Build hvisor-tool") {
+                        buildMatrixTool()
+                    }
                     if (bidCfg.tests.boot_source == 'tftp_fit') {
                         stage("${bid} / Package FIT") {
                             sh """
@@ -325,9 +328,6 @@ def runMatrixCell(String bid, Map profile) {
                             """
                         }
                     } else {
-                        stage("${bid} / Build hvisor-tool") {
-                            buildMatrixTool()
-                        }
                         stage("${bid} / Prepare test") {
                             prepareMatrixTest()
                         }

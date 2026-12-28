@@ -44,10 +44,10 @@ flowchart TD
     SLOT -->|Wait| SLOT
     SLOT -->|Admit a BID| WS[Isolated cell workspace]
     WS --> BUILD[Kconfig, DTB as needed, release build]
-    BUILD -->|SEAWAY| FIT[Package and verify the PR FIT]
-    FIT --> LEASE[Acquire board resources]
-    BUILD -->|Other targets| TOOL[Build in-tree hvisor-tool and driver]
+    BUILD --> TOOL[Build in-tree hvisor-tool and driver]
     TOOL --> MODE{Test mode}
+    MODE -->|SEAWAY| FIT[Package the FIT and Zone 1 archive]
+    FIT --> LEASE[Acquire board resources]
     MODE -->|QEMU| QEMU[Prepare rootfs and run ci_runner]
     MODE -->|Board| LEASE
     LEASE --> BOARD[Boot via U-Boot and run configured board cases]
@@ -88,10 +88,11 @@ claim slots or other board leases. SIGTERM and SIGINT unwind the board
 runner and release acquired locks. File locks also close when their process
 exits. Concurrent jobs on the same host must use the same lease directory.
 
-## SEAWAY RK3588 Zone 0
+## SEAWAY RK3588 Linux guests
 
 `aarch64/rk3588-seaway` builds the checkout for `aarch64/rk3588`. This
-job runs `zone0_start` and `login` only. It needs the Rust LLVM tools,
+job runs `zone0_start`, `login`, `network_and_trans` and `zone1_start` in
+one lease. The manual `-smoke` job stops after login. CI needs the Rust LLVM tools,
 `u-boot-tools`, `device-tree-compiler`, `fuser` and the board wiring in
 `ci.yaml`. CH3 powers SEAWAY and the Phytium-Pi Jenkins entry is
 commented out. Close any interactive serial session before using CH3.
@@ -106,19 +107,22 @@ The runner stops before PHY writes if U-Boot reports recovery mode or
 For maintenance, set `boards.rk3588-seaway.power_cycle_allowed` to
 `false` and provide a `maintenance_reason`. The integration queue skips
 the board job and the runner rejects both FIT jobs before relay access.
+Leases serialize access, but older checkouts may still assign CH3 to
+Phytium-Pi. Retire those jobs before sharing this relay with other branches.
 
-The node stores the NJ V10 kernel and DTB at `zone0_image` and
-`zone0_dtb`. To provision another node, verify the original board FIT
-against `local_fit.sha256`, extract the two files in a private directory
-and install them at the configured paths with read access for Jenkins.
+Provision the following inputs under the SEAWAY asset directory in
+`ci.yaml`. Jenkins needs read access and permission to execute Kbuild tools.
 
-```bash
-dumpimage -T flat_dt -p 0 -o Image fitImage
-dumpimage -T flat_dt -p 1 -o root.dtb fitImage
-sha256sum Image root.dtb
-```
+- Keep the NJ V10 `root.dtb` extracted from the original FIT at index 1.
+- Use the SEAWAY SDK `dual/Image` and its prepared ARM64 module build tree
+  at `dual/kdir` (Linux `5.10.160-g34c5b51e3e3c-dirty`). Include generated
+  headers, `Module.symvers`, `scripts/module.lds` and the host build tools.
+  The original on-board kernel has a different module ABI.
+- Install the pinned ARM64 `dual/Image-zone1` with its built-in BusyBox
+  initramfs. Its init mounts procfs, sysfs and devtmpfs and starts a shell
+  on `/dev/hvc0`. It requires no disk image.
 
-`rk3588_fit.py` checks both SHA-256 pins and the hvisor memory reservation.
+`rk3588_fit.py` checks the three SHA-256 pins and both memory reservations.
 It extracts the raw payload from the release ELF, bundles it with Linux
 and a copy of the DTB, then compares all three extracted FIT components
 with their inputs. Only the copy gets the build marker and the disabled
@@ -131,6 +135,21 @@ selects GMAC0 (`ethernet@fe1b0000`, Linux `eth1`) but uses the wrong PHY
 reset pin. The runner checks the GPIO configuration and releases GPIO1_A6
 with masked, volatile writes. It uses RAM only for the FIT and leaves the
 saved U-Boot environment intact.
+
+Zone 0 checks the route and pings the CI host over `eth1`. BusyBox TFTP
+retrieves `zone1.tgz` from the same per-run directory as the FIT. The
+runner verifies SHA-256 before unpacking it under `/run`. The archive
+contains the current checkout's CLI and driver, guest kernel, serial
+helper and CI copies of the RK3588 JSON and DTB. These copies use CPUs
+2 and 3, RAM at `0x50000000..0x74ffffff` and one virtio console.
+The check requires a running `linux2` row, a new PTY, the matching build
+marker in the guest DTB and successful commands in the inner shell.
+See `logs/deploy_ping.log` and `logs/zone1_inner_serial.log`.
+
+If U-Boot downloads the FIT but Linux cannot resolve the server's MAC
+address, check the RX counters and `/proc/interrupts` in the failure log.
+The NJ V10 GMAC0 uses GIC INTIDs 258 (wake) and 259 (MAC). Zone 0 needs
+both assigned in `platform/aarch64/rk3588/board.rs`.
 
 A failed transfer, byte count or CRC32 check stops the run before
 extraction. Compare `logs/rk3588-fit.json` and
