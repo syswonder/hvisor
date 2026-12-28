@@ -424,7 +424,11 @@ impl Zone {
                         if let Some(domain_msi) = domain_lock.get_mut(&target_domain) {
                             let zone_cpu_set = inner.cpu_set();
                             let target_cpu = zone_cpu_set.first_cpu().unwrap_or(0);
-                            match domain_msi.allocate_for_cpu(target_cpu, domain_msi_count) {
+                            match domain_msi.allocate_for_zone(
+                                _zone_id,
+                                target_cpu,
+                                domain_msi_count,
+                            ) {
                                 Ok(hwirq_bit) => {
                                     // Register the MSI info for this domain
                                     inner.vpci_bus_mut().add_msi_count_for_domain(

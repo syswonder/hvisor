@@ -15,22 +15,18 @@
 //
 
 use alloc::collections::btree_map::BTreeMap;
-#[cfg(all(dwc_pcie, dwc_msi))]
-use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 use spin::{Lazy, Mutex};
 
-#[cfg(all(dwc_pcie, dwc_msi))]
-use crate::cpu_data::this_cpu_data;
 use crate::error::HvResult;
-#[cfg(all(dwc_pcie, dwc_msi))]
-use crate::event::send_event;
 use crate::memory::Frame;
 #[cfg(all(dwc_pcie, dwc_msi))]
 use crate::{
-    consts::{IPI_EVENT_DWC_MSI_INJECT, MAX_CPU_NUM},
-    device::irqchip::{inject_irq, Injection, Phys, SpiId},
-    hypercall::SGI_IPI_ID,
+    arch::GuestEdge,
+    device::irqchip::{
+        gic::v3::gicd::enable_spi, inject_irq, post_guest_irq, GuestIrq, Injection, Phys, SpiId,
+        Virt,
+    },
 };
 
 // DBI MSI register offsets
@@ -46,6 +42,7 @@ pub const PCIE_MSI_INTR0_STATUS: usize = 0x830;
 /// and provides storage for the MSI doorbell address.
 #[derive(Debug, Copy, Clone)]
 pub struct DwMsiBitOwner {
+    pub zone_id: usize,
     /// Target vCPU used for injection when forwarding this MSI
     pub target_cpu: usize,
     /// First hardware MSI bit in this allocation
@@ -59,14 +56,14 @@ impl DwMsiBitOwner {
     pub fn contains_hwbit(&self, hwbit: u32) -> bool {
         hwbit >= self.start_hwirq_bit && hwbit < self.start_hwirq_bit + self.num_vectors
     }
+
+    fn hwbit_mask(&self) -> u32 {
+        msi_bit_mask(self.start_hwirq_bit, self.num_vectors)
+    }
 }
 
 #[derive(Debug)]
 pub struct DwMsiDomain {
-    /// Next MSI vector index to allocate (0-31)
-    /// When a VM allocates N vectors, it gets indices [next_alloc, next_alloc+N)
-    pub next_alloc: u32,
-
     /// Physical page frame for the doorbell address
     /// Each domain has one unique doorbell that is written by hvisor
     pub doorbell_frame: Frame,
@@ -84,7 +81,6 @@ impl DwMsiDomain {
         let doorbell_frame = Frame::new_zero()?;
 
         Ok(Self {
-            next_alloc: 0,
             doorbell_frame,
             irq,
             bit_owners: Vec::new(),
@@ -94,21 +90,29 @@ impl DwMsiDomain {
     /// Allocate a contiguous range of MSI vectors for a VM
     /// Returns the starting vector index if successful, or error if not enough vectors available
     pub fn allocate(&mut self, num_vectors: u32) -> HvResult<u32> {
-        // Check if there are enough vectors left (32 total vectors per domain)
-        if self.next_alloc + num_vectors > 32 {
-            return hv_result_err!(EINVAL, "Not enough MSI vectors available in domain");
-        }
-
-        let alloc_offset = self.next_alloc;
-        self.next_alloc += num_vectors;
-
-        Ok(alloc_offset)
+        let used = self
+            .bit_owners
+            .iter()
+            .fold(0, |bits, o| bits | o.hwbit_mask());
+        (0..32)
+            .take_while(|start| start + num_vectors <= 32)
+            .find(|&start| msi_bit_mask(start, num_vectors) & used == 0)
+            .ok_or(hv_err!(
+                EINVAL,
+                "Not enough MSI vectors available in domain"
+            ))
     }
 
     /// Allocate MSI vectors for a zone and record the ownership mapping.
-    pub fn allocate_for_cpu(&mut self, target_cpu: usize, num_vectors: u32) -> HvResult<u32> {
+    pub fn allocate_for_zone(
+        &mut self,
+        zone_id: usize,
+        target_cpu: usize,
+        num_vectors: u32,
+    ) -> HvResult<u32> {
         let start_hwirq_bit = self.allocate(num_vectors)?;
         self.bit_owners.push(DwMsiBitOwner {
+            zone_id,
             target_cpu,
             start_hwirq_bit,
             num_vectors,
@@ -143,20 +147,12 @@ impl DwMsiDomain {
 pub static DW_MSI_DOMAINS: Lazy<Mutex<BTreeMap<u8, DwMsiDomain>>> =
     Lazy::new(|| Mutex::new(BTreeMap::new()));
 
-#[cfg(all(dwc_pcie, dwc_msi))]
-static DWC_MSI_IPI_PENDING_IRQS: Lazy<Mutex<Vec<VecDeque<Phys<SpiId>>>>> = Lazy::new(|| {
-    let mut queues = Vec::with_capacity(MAX_CPU_NUM);
-    for _ in 0..MAX_CPU_NUM {
-        queues.push(VecDeque::new());
-    }
-    Mutex::new(queues)
-});
-
 /// Initialize DW MSI domain for a given domain ID
 pub fn init_dwc_msi_domain(domain_id: u8, irq: Phys<SpiId>) -> HvResult<()> {
     let domain = DwMsiDomain::new(irq)?;
     let doorbell_paddr = domain.doorbell_paddr();
     DW_MSI_DOMAINS.lock().insert(domain_id, domain);
+    enable_spi(irq);
     info!(
         "Initialized DW MSI domain {} with doorbell at {:#x}, irq {}",
         domain_id, doorbell_paddr, irq
@@ -258,9 +254,11 @@ fn find_target_cpu(domain_id: u8, irq_bit: usize) -> Option<usize> {
 #[cfg(all(dwc_pcie, dwc_msi))]
 fn dwc_msi_pending_irq_bit(domain_id: u8) -> Option<u32> {
     let dbi_base = get_domain_dbi_base(domain_id)?;
-    let status =
-        unsafe { core::ptr::read_volatile((dbi_base + PCIE_MSI_INTR0_STATUS) as *const u32) };
-    first_set_bit(status)
+    let read = |reg| unsafe { core::ptr::read_volatile((dbi_base + reg) as *const u32) };
+    // Skip bits that do not assert the SPI.
+    first_set_bit(
+        read(PCIE_MSI_INTR0_STATUS) & read(PCIE_MSI_INTR0_ENABLE) & !read(PCIE_MSI_INTR0_MASK),
+    )
 }
 
 #[cfg(all(dwc_pcie, dwc_msi))]
@@ -275,65 +273,75 @@ pub fn get_domain_id_by_irq(irq: Phys<SpiId>) -> Option<u8> {
     })
 }
 
+/// Returns `false` when no guest will deactivate the physical SPI.
 #[cfg(all(dwc_pcie, dwc_msi))]
-fn enqueue_dwc_msi_ipi_irq(target_cpu: usize, irq_id: Phys<SpiId>) -> bool {
-    if target_cpu >= MAX_CPU_NUM {
-        error!(
-            "DWC MSI enqueue failed: invalid target cpu {}, irq {}",
-            target_cpu, irq_id
-        );
-        return false;
-    }
-
-    let mut queues = DWC_MSI_IPI_PENDING_IRQS.lock();
-    if let Some(queue) = queues.get_mut(target_cpu) {
-        queue.push_back(irq_id);
-        true
-    } else {
-        false
-    }
-}
-
-#[cfg(all(dwc_pcie, dwc_msi))]
-fn pop_dwc_msi_ipi_irq(cpu_id: usize) -> Option<Phys<SpiId>> {
-    if cpu_id >= MAX_CPU_NUM {
-        return None;
-    }
-
-    let mut queues = DWC_MSI_IPI_PENDING_IRQS.lock();
-    queues.get_mut(cpu_id).and_then(|queue| queue.pop_front())
-}
-
-#[cfg(all(dwc_pcie, dwc_msi))]
-pub fn dwc_msi_transfer_and_inject(domain_id: u8, irq_id: Phys<SpiId>) {
+pub fn dwc_msi_transfer_and_inject(domain_id: u8, irq_id: Phys<SpiId>) -> bool {
     if let Some(irq_bit) = dwc_msi_pending_irq_bit(domain_id) {
         if let Some(target_cpu) = find_target_cpu(domain_id, irq_bit as usize) {
             if target_cpu == 0 {
                 inject_irq(Injection::hardware(irq_id.into()));
-            } else {
-                if enqueue_dwc_msi_ipi_irq(target_cpu, irq_id) {
-                    send_event(target_cpu, SGI_IPI_ID as usize, IPI_EVENT_DWC_MSI_INJECT);
-                } else {
-                    error!(
-                        "Failed to enqueue DWC MSI irq {} for target cpu {}",
-                        irq_id, target_cpu
-                    );
-                }
+                return true;
+            }
+            let irq = GuestEdge::HwSpi {
+                vid: Virt::new(irq_id.get()),
+                pid: irq_id,
+            };
+            if post_guest_irq(target_cpu, GuestIrq::Edge(irq)) {
+                return true;
             }
         } else {
             error!("No target cpu found for DWC msi irq bit {}!", irq_bit);
         }
+        quiesce_msi_bits(domain_id, 1 << irq_bit);
     } else {
         error!("No pending DWC msi irq found!");
     }
+    false
 }
 
-#[cfg(all(dwc_pcie, dwc_msi))]
-pub fn handle_dwc_msi_inject_event() {
-    let cpu_id = this_cpu_data().id;
-    if let Some(irq_id) = pop_dwc_msi_ipi_irq(cpu_id) {
-        inject_irq(Injection::hardware(irq_id.into()));
-    } else {
-        warn!("No pending DWC MSI IPI irq for cpu {}", cpu_id);
+pub fn release_zone_dwc_msi(zone_id: usize) {
+    let owners: Vec<_> = DW_MSI_DOMAINS
+        .lock()
+        .iter()
+        .flat_map(|(id, domain)| domain.bit_owners.iter().map(|owner| (*id, *owner)))
+        .filter(|(_, owner)| owner.zone_id == zone_id)
+        .collect();
+    for (domain_id, owner) in owners {
+        quiesce_msi_bits(domain_id, owner.hwbit_mask());
     }
+    for domain in DW_MSI_DOMAINS.lock().values_mut() {
+        domain.bit_owners.retain(|owner| owner.zone_id != zone_id);
+    }
+}
+
+pub fn update_msi_bits(domain_id: u8, reg: usize, bits: u32, value: u32) {
+    let Some(dbi_base) = get_domain_dbi_base(domain_id) else {
+        return;
+    };
+    let reg = (dbi_base + reg) as *mut u32;
+    // Serialize the read-modify-write between zones.
+    let _domains = DW_MSI_DOMAINS.lock();
+    unsafe { reg.write_volatile((reg.read_volatile() & !bits) | (value & bits)) };
+}
+
+/// DWC MSI SPIs in 32-bit GICD register `word`.
+pub fn dwc_msi_spi_mask(word: usize) -> u32 {
+    DW_MSI_DOMAINS
+        .lock()
+        .values()
+        .map(|domain| domain.irq.index())
+        .filter(|irq| irq / 32 == word)
+        .fold(0, |mask, irq| mask | 1 << (irq % 32))
+}
+
+// Disable and drop MSIs that no guest will handle.
+fn quiesce_msi_bits(domain_id: u8, bits: u32) {
+    update_msi_bits(domain_id, PCIE_MSI_INTR0_ENABLE, bits, 0);
+    if let Some(dbi_base) = get_domain_dbi_base(domain_id) {
+        unsafe { ((dbi_base + PCIE_MSI_INTR0_STATUS) as *mut u32).write_volatile(bits) };
+    }
+}
+
+fn msi_bit_mask(start: u32, num: u32) -> u32 {
+    (((1u64 << num) - 1) << start) as u32
 }

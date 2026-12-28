@@ -222,7 +222,7 @@ config NO_PCIE_BAR_REALLOC
 
 config DWC_MSI
 	bool "DesignWare native MSI"
-	depends on PCIE_DWC
+	depends on PCIE_DWC && IRQ_GICV3
 	default n
 
 config PCI_INIT_DELAY

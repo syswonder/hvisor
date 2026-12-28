@@ -19,7 +19,7 @@ use crate::device::irqchip::{inject_irq, Injection, SpiId, Virt};
 use crate::{
     arch::cpu::this_cpu_id,
     arch::ipi::arch_notify_event,
-    consts::{IPI_EVENT_DWC_MSI_INJECT, IPI_EVENT_VCPU_SUSPEND, MAX_CPU_NUM},
+    consts::{IPI_EVENT_VCPU_SUSPEND, MAX_CPU_NUM},
     cpu_data::{this_cpu_data, vcpu_suspend, CpuSet},
 };
 #[cfg(virtio_pci)]
@@ -118,13 +118,6 @@ fn handle_event(event: Option<usize>) -> bool {
             }
             cpu_data.arch_cpu.idle();
             false
-        }
-        Some(IPI_EVENT_DWC_MSI_INJECT) => {
-            #[cfg(all(target_arch = "aarch64", irq_gicv3, dwc_pcie, dwc_msi))]
-            {
-                crate::pci::dwc_msi::handle_dwc_msi_inject_event();
-            }
-            true
         }
         #[cfg(virtio_pci)]
         Some(IPI_EVENT_VIRTIO_PCI_CONFIG) => {

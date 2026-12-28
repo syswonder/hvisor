@@ -19,6 +19,7 @@
 use core::ptr::write_volatile;
 
 use super::host_gicd_base;
+use crate::device::irqchip::{Phys, SpiId};
 
 pub const GICD_CTLR: usize = 0x0000;
 pub const GICD_CTLR_ARE_NS: usize = 1 << 5;
@@ -54,6 +55,11 @@ pub fn enable_gic_are_ns() {
         ((host_gicd_base() + GICD_CTLR) as *mut u32)
             .write_volatile(GICD_CTLR_ARE_NS as u32 | GICD_CTLR_GRP1NS_ENA as u32);
     }
+}
+
+pub fn enable_spi(spi: Phys<SpiId>) {
+    let reg = host_gicd_base() + GICD_ISENABLER + spi.index() / 32 * 4;
+    unsafe { write_volatile(reg as *mut u32, 1 << (spi.index() % 32)) };
 }
 
 pub fn set_ispender(index: usize, value: u32) {

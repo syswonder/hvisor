@@ -20,6 +20,8 @@ use crate::consts::{INVALID_ADDRESS, MAX_CPU_NUM, MAX_ZONE_NUM};
 use crate::pci::pci_struct::VirtualRootComplex;
 use spin::{Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
+#[cfg(all(dwc_pcie, dwc_msi))]
+use crate::pci::dwc_msi::release_zone_dwc_msi;
 #[cfg(dwc_pcie)]
 use crate::pci::{config_accessors::dwc_atu::AtuConfig, PciConfigAddress};
 #[cfg(dwc_pcie)]
@@ -605,7 +607,11 @@ impl ZoneInner {
                         if let Some(domain_msi) = domain_lock.get_mut(&target_domain) {
                             let zone_cpu_set = self.cpu_set();
                             let target_cpu = zone_cpu_set.first_cpu().unwrap_or(0);
-                            match domain_msi.allocate_for_cpu(target_cpu, domain_msi_count) {
+                            match domain_msi.allocate_for_zone(
+                                _zone_id,
+                                target_cpu,
+                                domain_msi_count,
+                            ) {
                                 Ok(hwirq_bit) => {
                                     // Register the MSI info for this domain
                                     self.vpci_bus_mut().add_msi_count_for_domain(
@@ -922,6 +928,8 @@ pub fn remove_zone(zone_id: usize) {
 /// (`PerCpu::zone` cleared) before calling this.
 pub fn release_zone(zone: Arc<Zone>) {
     let zone_id = zone.id();
+    #[cfg(all(dwc_pcie, dwc_msi))]
+    release_zone_dwc_msi(zone_id);
     #[cfg(any(target_arch = "riscv64", target_arch = "x86_64"))]
     let irq_lifecycle = IrqLifecycleGuard::lock();
     #[cfg(any(target_arch = "riscv64", target_arch = "x86_64"))]
