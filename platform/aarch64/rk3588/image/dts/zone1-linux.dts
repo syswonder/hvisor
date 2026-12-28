@@ -192,6 +192,12 @@
     aliases {
 	};
 
+	hvisor_ivc_device {
+		compatible = "hvisor";
+		interrupt-parent = <0x01>;
+		interrupts = <0x00 0x22 0x01>;
+	};
+
 	// virtio blk
 	virtio_mmio@ff9d0000 {
 		dma-coherent;
@@ -229,6 +235,6 @@
 		
     chosen {
 		bootargs = "earlycon=virtio,mmio,0xff9e0000 console=hvc0 root=/dev/vda rootwait rw";
-		stdout-path = "/virtio_mmio@0xff9e0000";
+		stdout-path = "/virtio_mmio@ff9e0000";
 	};
 };

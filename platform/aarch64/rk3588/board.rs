@@ -74,7 +74,7 @@ pub const ROOT_ZONE_CPUS: u64 = (1 << 0) | (1 << 1);
 
 pub const ROOT_ZONE_NAME: &str = "root-linux";
 
-pub const ROOT_ZONE_MEMORY_REGIONS: [HvConfigMemoryRegion; 9] = [
+pub const ROOT_ZONE_MEMORY_REGIONS: &[HvConfigMemoryRegion] = &[
     HvConfigMemoryRegion {
         mem_type: MEM_TYPE_RAM,
         physical_start: 0x100000,
@@ -85,7 +85,15 @@ pub const ROOT_ZONE_MEMORY_REGIONS: [HvConfigMemoryRegion; 9] = [
         mem_type: MEM_TYPE_RAM,
         physical_start: 0x200000,
         virtual_start: 0x200000,
-        size: 0x8200000,
+        size: 0x280000,
+    },
+    // Keep the boot image, per-CPU stacks and EL2 frame pool (including IVC
+    // pages) out of the identity map. See /reserved-memory/hvisor@480000.
+    HvConfigMemoryRegion {
+        mem_type: MEM_TYPE_RAM,
+        physical_start: 0x5000000,
+        virtual_start: 0x5000000,
+        size: 0x3400000,
     },
     HvConfigMemoryRegion {
         mem_type: MEM_TYPE_RAM,
@@ -180,9 +188,10 @@ pub const ROOT_ZONE_MEMORY_REGIONS: [HvConfigMemoryRegion; 9] = [
 ];
 
 pub const IRQ_WAKEUP_VIRTIO_DEVICE: usize = 32 + 0x20;
+const IVC_IRQ: u32 = 32 + 0x21;
 // pub const ROOT_ZONE_IRQS_BITMAP: [u32; 10] = [39, 64, 235, 237, 309, 312, 360, 365, 429, 455];
 pub const ROOT_ZONE_IRQS_BITMAP: &[BitmapWord] = &get_irqs_bitmap(&[
-    39, 41, 42, 43, 45, 46, 64, 120, 121, 235, 237, 247, 248, 250, 251, 252, 265, 266, 309, 312,
+    39, 41, 42, 43, 45, 46, 64, IVC_IRQ, 120, 121, 235, 237, 247, 248, 250, 251, 252, 265, 266, 309, 312,
     313, 355, 360, 365, 423, 424, 425, 429, 455,
 ]);
 
@@ -193,8 +202,9 @@ pub const ROOT_ARCH_ZONE_CONFIG: HvArchZoneConfig = HvArchZoneConfig {
         gicd_size: 0x10000,
         gicr_base: 0xfe680000,
         gicr_size: 0x100000,
-        gits_base: 0x8080000,
-        gits_size: 0x20000,
+        // The RK3588 guest DT exposes only GICD and GICR. 0x8080000 is RAM.
+        gits_base: 0,
+        gits_size: 0,
     }),
     uefi_config: UefiConfig::NoUefi
 };
@@ -216,7 +226,18 @@ pub const ROOT_PCI_CONFIG: HvPciConfig = HvPciConfig {
     domain: 0x0,
 };
 
-pub const ROOT_ZONE_IVC_CONFIG: [HvIvcConfig; 0] = [];
+// Three guest IPA pages immediately above low RAM, outside all passthrough
+// windows. EL2 traps the first page and backs each peer's output with a frame.
+pub const ROOT_ZONE_IVC_CONFIG: [HvIvcConfig; 1] = [HvIvcConfig {
+    ivc_id: 0,
+    peer_id: 0,
+    control_table_ipa: 0xf0000000,
+    shared_mem_ipa: 0xf0001000,
+    rw_sec_size: 0,
+    out_sec_size: 0x1000,
+    interrupt_num: IVC_IRQ,
+    max_peers: 2,
+}];
 
 pub const ROOT_PCI_DEVS: [HvPciDevConfig; 2] = [
     pci_dev!(0x0, 0x0, 0x0, 0x0 => 0x0, 0x0, 0x0, VpciDevType::Physical),
