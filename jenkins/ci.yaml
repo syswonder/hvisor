@@ -92,11 +92,25 @@ bids:
       enabled: true
       boot_source: tftp_fit
       cases: [zone0_start, login, network_and_trans, zone1_start]
-      login_tools: [id, sha256sum, systemctl, sync, ip, ping, busybox, tar, insmod, stty, timeout, seq]
+      login_tools:
+        [
+          id,
+          sha256sum,
+          systemctl,
+          sync,
+          ip,
+          ping,
+          busybox,
+          tar,
+          insmod,
+          stty,
+          timeout,
+          seq,
+        ]
       zone1_commands:
         - 'test "$(uname -m)" = aarch64'
         - 'test "$(cat /sys/devices/system/cpu/online)" = 0-1'
-        - 'test -c /dev/hvc0 && grep -q rdinit=/init /proc/cmdline'
+        - "test -c /dev/hvc0 && grep -q rdinit=/init /proc/cmdline"
       tftp_dir: /home/light/tftp/rk3588-seaway
       zone0_image: /home/light/DEMO/syswonder/test_img/aarch64/rk3588-seaway/dual/Image
       zone1_image: /home/light/DEMO/syswonder/test_img/aarch64/rk3588-seaway/dual/Image-zone1
