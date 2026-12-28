@@ -1972,15 +1972,13 @@ pub fn mmio_dwc_cfg_handler(mmio: &mut MMIOAccess, _base: usize) -> HvResult {
                 cpu_limit = config_base + half - 1;
             }
 
-            // Program hardware ATU only when host/guest BDF remapping is required.
-            if hw_pci_target != pci_target {
-                let mut hw_atu = atu;
-                hw_atu.set_pci_target(hw_pci_target);
-                hw_atu.set_atu_type(atu_type);
-                hw_atu.set_cpu_base(config_base);
-                hw_atu.set_cpu_limit(cpu_limit);
-                AtuUnroll::dw_pcie_prog_outbound_atu_unroll(&dbi_backend, &hw_atu)?;
-            }
+            // The guest's ATU writes only update `atu`, not the hardware, so program it here.
+            let mut hw_atu = atu;
+            hw_atu.set_pci_target(hw_pci_target);
+            hw_atu.set_atu_type(atu_type);
+            hw_atu.set_cpu_base(config_base);
+            hw_atu.set_cpu_limit(cpu_limit);
+            AtuUnroll::dw_pcie_prog_outbound_atu_unroll(&dbi_backend, &hw_atu)?;
         }
 
         let offset = (mmio.address & 0xfff) as PciConfigAddress;
