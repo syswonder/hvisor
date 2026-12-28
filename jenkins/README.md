@@ -95,14 +95,16 @@ job runs `zone0_start` and `login` only. It needs the Rust LLVM tools,
 `ci.yaml`. CH3 powers SEAWAY and the Phytium-Pi Jenkins entry is
 commented out. Close any interactive serial session before using CH3.
 
-The SEAWAY entry in `boards` currently sets `power_cycle_allowed: false`.
-The integration queue skips its board job and the runner rejects both
-FIT jobs before issuing relay commands. The original firmware reports
-`boot mode: recovery (misc)`. Its pending `--wipe_all` request can
-format userdata if recovery starts after an interrupted test. Verify a
-safe boot path and retire any older Jenkins jobs that still target
-CH3 before allowing power cycles. After the runner interrupts autoboot,
-it stops if U-Boot reports recovery mode.
+Connect GMAC0 to the TFTP network and leave the USB download cable
+disconnected so CH3 can cut power. On a normal cold boot, U-Boot loads
+`rk-kernel.dtb` from the Rockchip resource in the installed `boot` FIT.
+Check for `RESC: 'boot'` and `ethernet@fe1b0000` in the serial log.
+The runner stops before PHY writes if U-Boot reports recovery mode or
+`Net: No ethernet found.`
+
+For maintenance, set `boards.rk3588-seaway.power_cycle_allowed` to
+`false` and provide a `maintenance_reason`. The integration queue skips
+the board job and the runner rejects both FIT jobs before relay access.
 
 The node stores the NJ V10 kernel and DTB at `zone0_image` and
 `zone0_dtb`. To provision another node, verify the original board FIT

@@ -52,7 +52,7 @@ class MatrixContractTests(unittest.TestCase):
         self.assertIn("publishGithubCheckInProgress('license-checker')", text)
         self.assertIn("Build in-tree hvisor-tool", text)
 
-    def test_seaway_is_registered_and_held_for_maintenance(self):
+    def test_seaway_is_registered_for_tftp(self):
         ci_config = {entry["bid"]: entry for entry in load_ci()["bids"]}
         entry = ci_config[SEAWAY_BID]
         self.assertEqual(entry["platform_board"], "rk3588")
@@ -65,7 +65,7 @@ class MatrixContractTests(unittest.TestCase):
         self.assertIs(entry["tests"]["enabled"], True)
         self.assertNotIn("aarch64/phytium-pi", ci_config)
         board = load_ci()["boards"]["rk3588-seaway"]
-        self.assertIs(board["power_cycle_allowed"], False)
+        self.assertIs(board["power_cycle_allowed"], True)
         self.assertEqual(board["allowed_bids"], [SEAWAY_BID, SEAWAY_BID + "-smoke"])
         self.assertEqual(smoke["board_id"], entry["tests"]["board_id"])
         self.assertEqual(board["power_serial"], entry["tests"]["power_serial"])

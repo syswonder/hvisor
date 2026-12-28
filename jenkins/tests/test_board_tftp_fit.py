@@ -66,6 +66,8 @@ class NetworkConsole(BoardConsole):
                 output = b"Description:  Hypervisor\r\n"
             output += b"Hash value:   " + b"b" * 64 + b"\r\n"
             output += b"Starting kernel ...\r\nHello, start HVISOR at 0x500000!\r\n"
+            if self.fail_at == "abort":
+                output += b"Synchronous Abort\r\n"
             if self.fail_at == "panic":
                 output += b"panic occurred: PanicInfo { message: root zone has some error }\r\n"
             if self.fail_at == "old":
@@ -142,15 +144,22 @@ class TftpFitTests(unittest.TestCase):
         return cfg
 
     def test_maintenance_blocks_both_bids_before_board_access(self):
+        ci = load_ci()
+        reason = "relay power is disconnected"
+        ci["boards"]["rk3588-seaway"].update(
+            power_cycle_allowed=False,
+            maintenance_reason=reason,
+        )
         for bid, deploy in ((BID, True), (BID + "-smoke", False)):
             args = argparse.Namespace(bid=bid, deploy_tftp=deploy)
             with (
                 self.subTest(bid=bid),
                 patch("ci_runner.parse_args", return_value=args),
+                patch("ci_runner.load_ci", return_value=ci),
                 patch("ci_runner.board_lease") as lease,
                 patch("ci_runner.run_cases") as cases,
                 patch("ci_runner.board_power_off") as power_off,
-                self.assertRaisesRegex(SystemExit, "maintenance.*--wipe_all"),
+                self.assertRaisesRegex(SystemExit, rf"maintenance.*{reason}"),
             ):
                 main()
             lease.assert_not_called()
@@ -237,15 +246,23 @@ class TftpFitTests(unittest.TestCase):
                 "board_flow.board_power_cycle",
                 side_effect=lambda _: backend.output.put(
                     FIRMWARE
-                    + (
-                        b"boot mode: recovery (misc)\r\n"
-                        if fault == "recovery"
-                        else b""
-                    )
+                    + {
+                        "recovery": b"boot mode: recovery (misc)\r\n",
+                        "no-ethernet": b"Net:   No ethernet found.\r\n",
+                    }.get(fault, b"")
                 ),
             ),
         ):
             boot_board_zone0_with_retry(cfg, term)
+
+    def test_no_ethernet_stops_before_phy_writes_or_transfer(self):
+        with self.assertRaisesRegex(TerminalCommandError, "no Ethernet device"):
+            self.boot("no-ethernet")
+        self.assertFalse(any(data.startswith(b"if ") for data in self.backend.inputs))
+
+    def test_synchronous_abort_fails_zone0_start(self):
+        with self.assertRaisesRegex(TerminalCommandError, "Synchronous Abort"):
+            self.boot("abort")
 
     def test_missing_download_stops_before_extract_even_if_old_shell_follows(self):
         with self.assertRaisesRegex(TerminalCommandError, "tftp"):

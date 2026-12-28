@@ -421,6 +421,11 @@ def release_seaway_phy(cfg: dict[str, Any], term: Terminal) -> None:
 
 def boot_tftp_fit(cfg: dict[str, Any], term: Terminal, power_offset: int) -> None:
     interrupt_fit_boot(cfg, term, power_offset)
+    boot_log = term.tail_since(power_offset)
+    if re.search(r"(?mi)^Net:[ \t]+No ethernet found\.\s*$", boot_log):
+        raise TerminalCommandError(
+            "U-Boot found no Ethernet device for TFTP. Check the boot device tree."
+        )
     fit = cfg["tftp_fit"]
     if fit.get("release_phy_reset"):
         release_seaway_phy(cfg, term)
@@ -451,7 +456,7 @@ def boot_tftp_fit(cfg: dict[str, Any], term: Terminal, power_offset: int) -> Non
     offset = term.offset()
     term.send(boot)
     firmware = cfg["uboot_interrupt_pattern"]
-    failure = r"panic occurred|Kernel panic|unhandled mmio fault"
+    failure = r"panic occurred|Kernel panic|unhandled mmio fault|Synchronous Abort"
     shell = zone0_ready_pattern(cfg)
     if not term.wait_pattern(
         rf"{firmware}|{failure}|^=>[ \t]*\r*$|{shell}",
