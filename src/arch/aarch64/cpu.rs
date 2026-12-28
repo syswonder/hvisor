@@ -219,10 +219,10 @@ impl ArchCpu {
     pub fn idle(&mut self) -> ! {
         debug!("cpu {} begin to be idle", self.cpuid);
         assert!(this_cpu_id() == self.cpuid);
-        // Deactivate physical IRQs the guest still holds.
-        discard_local_guest_irqs();
         let cpu_data = this_cpu_data();
         let _lock = cpu_data.ctrl_lock.lock();
+        // Deactivate physical IRQs the guest still holds.
+        discard_local_guest_irqs();
         cpu_data.vcpu.state.store(VcpuState::Stopped);
         drop(_lock);
 

@@ -19,6 +19,8 @@ mod irq;
 use crate::cpu_data::this_zone;
 use crate::error::HvResult;
 use crate::memory::{mmio_perform_access, MMIOAccess};
+#[cfg(all(irq_gicv3, dwc_pcie, dwc_msi))]
+use crate::pci::dwc_msi::dwc_msi_spi_mask;
 pub(crate) use intid::*;
 pub(crate) use irq::*;
 
@@ -153,6 +155,11 @@ fn restrict_bitmask_access(
     mmio.size = 4;
     mmio.value <<= offset * 8;
     access_mask = access_mask & other_mask;
+    // Zones share the DWC MSI SPI, so only hvisor changes its state.
+    #[cfg(all(irq_gicv3, dwc_pcie, dwc_msi))]
+    if is_poke && mmio.is_write {
+        access_mask &= !(dwc_msi_spi_mask(reg_index) as usize);
+    }
     trace!("mmio.iswrite: {}", mmio.is_write);
     trace!(
         "address: {:#x}, size: {:#x}, value: {:#x}, real_mask: {:#x}",

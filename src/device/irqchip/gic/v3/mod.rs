@@ -44,6 +44,8 @@ use crate::config::root_zone_config;
 use crate::consts::{self, MAX_CPU_NUM};
 
 use crate::device::irqchip::gic::v3::gits::gits_reset;
+#[cfg(all(dwc_pcie, dwc_msi))]
+use crate::pci::dwc_msi::dwc_msi_spi_mask;
 use crate::zone::Zone;
 
 pub static GIC: Once<Gic> = Once::new();
@@ -212,6 +214,9 @@ impl Zone {
             if idx == 0 {
                 continue;
             }
+            // Other zones may still use the DWC MSI SPI.
+            #[cfg(all(dwc_pcie, dwc_msi))]
+            let mask = mask & !dwc_msi_spi_mask(idx);
             unsafe {
                 write_volatile((gicd_base + GICD_ICENABLER + idx * 4) as *mut u32, mask);
                 write_volatile((gicd_base + GICD_ICACTIVER + idx * 4) as *mut u32, mask);

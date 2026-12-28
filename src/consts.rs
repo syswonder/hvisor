@@ -90,8 +90,6 @@ pub fn hv_end() -> VirtAddr {
     mem_pool_start() + HV_MEM_POOL_SIZE
 }
 
-/// arch specific constants
-pub const IPI_EVENT_DWC_MSI_INJECT: usize = 9;
 /// ipi events for vcpu management
 pub const IPI_EVENT_VCPU_SUSPEND: usize = 7;
 pub const IPI_EVENT_VCPU_RESUME: usize = 8;

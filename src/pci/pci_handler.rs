@@ -55,8 +55,8 @@ use crate::pci::config_accessors::{
 
 #[cfg(all(dwc_msi, dwc_pcie))]
 use super::dwc_msi::{
-    PCIE_MSI_ADDR_HI, PCIE_MSI_ADDR_LO, PCIE_MSI_INTR0_ENABLE, PCIE_MSI_INTR0_MASK,
-    PCIE_MSI_INTR0_STATUS,
+    update_msi_bits, PCIE_MSI_ADDR_HI, PCIE_MSI_ADDR_LO, PCIE_MSI_INTR0_ENABLE,
+    PCIE_MSI_INTR0_MASK, PCIE_MSI_INTR0_STATUS,
 };
 
 #[cfg(not(dwc_msi))]
@@ -2464,31 +2464,12 @@ pub fn mmio_vpci_handler_dbi(mmio: &mut MMIOAccess, _base: usize) -> HvResult {
                                     };
                                     mmio_perform_access(ecam_base, &mut hw_mmio_write);
                                 } else {
-                                    // For ENABLE/MASK registers: need to preserve other domain's bits
-                                    // Read current hardware value
-                                    let mut hw_mmio = MMIOAccess {
-                                        address: mmio.address,
-                                        value: 0,
-                                        size: 4,
-                                        is_write: false,
-                                    };
-                                    mmio_perform_access(ecam_base, &mut hw_mmio);
-                                    let hw_value = hw_mmio.value as u32;
-
-                                    // Create mask for this domain's MSI bits
-                                    let domain_mask = vm_mask.wrapping_shl(hwirq_bit);
-
-                                    // Update hardware value: clear domain bits, then set new ones
-                                    let new_hw_value =
-                                        (hw_value & !domain_mask) | (hw_value_vm & domain_mask);
-
-                                    let mut hw_mmio_write = MMIOAccess {
-                                        address: mmio.address,
-                                        value: new_hw_value as usize,
-                                        size: 4,
-                                        is_write: true,
-                                    };
-                                    mmio_perform_access(ecam_base, &mut hw_mmio_write);
+                                    update_msi_bits(
+                                        domain_id,
+                                        dbi_offset,
+                                        vm_mask.wrapping_shl(hwirq_bit),
+                                        hw_value_vm,
+                                    );
                                 }
                             } else {
                                 // Read and convert from hardware perspective to VM perspective

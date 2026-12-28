@@ -19,7 +19,7 @@ use crate::cpu_data::GUEST_IRQ_WORDS;
 use crate::device::irqchip::gic::v3::lpi::PT_LPI_WORDS;
 #[cfg(irq_gicv2)]
 use crate::device::irqchip::{gic::v2::SgiSource, SGIS_NUM};
-use crate::device::irqchip::{SgiId, SpiId, Virt};
+use crate::device::irqchip::{Phys, SgiId, SpiId, Virt};
 #[cfg(irq_gicv2)]
 use core::sync::atomic::{AtomicU8, Ordering};
 
@@ -29,15 +29,18 @@ pub const GUEST_IRQ_NR: usize = crate::config::CONFIG_MAX_INTERRUPTS;
 /// Level-triggered bitmap numbers; the rest are edges.
 pub const GUEST_LINES: &[usize] = &[];
 
-/// A guest edge IRQ, installed in a software (HW=0) List register.
+/// A guest edge IRQ, installed in a List register.
 #[derive(Clone, Copy, Debug)]
 pub enum GuestEdge {
     #[cfg(irq_gicv2)]
     Sgi(Virt<SgiId>, SgiSource),
     #[cfg(irq_gicv3)]
     Sgi(Virt<SgiId>),
-    /// An SPI with no physical interrupt behind it.
+    /// An SPI with no physical interrupt behind it (HW=0).
     SwSpi(Virt<SpiId>),
+    /// A physical SPI that the guest deactivates (HW=1).
+    #[allow(dead_code)]
+    HwSpi { vid: Virt<SpiId>, pid: Phys<SpiId> },
 }
 
 impl GuestEdge {
@@ -48,6 +51,7 @@ impl GuestEdge {
             #[cfg(irq_gicv3)]
             Self::Sgi(sgi) => sgi.index(),
             Self::SwSpi(spi) => spi.index(),
+            Self::HwSpi { vid, .. } => vid.index(),
         }
     }
 }
@@ -92,8 +96,9 @@ impl ArchVcpu {
                 self.sgi_source[sgi.index()].fetch_or(source.bit(), Ordering::AcqRel);
             return previous_sources & source.bit() == 0;
         }
-        #[cfg(not(irq_gicv2))]
-        let _ = irq;
+        if let GuestEdge::HwSpi { vid, .. } = irq {
+            self.hw_pending.set(vid.index());
+        }
         true
     }
 

@@ -21,6 +21,8 @@ use crate::device::irqchip::{
     VIRTUAL_TIMER,
 };
 use crate::event::{check_events, dispatch_host_events};
+#[cfg(all(dwc_pcie, dwc_msi))]
+use crate::pci::dwc_msi::{dwc_msi_transfer_and_inject, get_domain_id_by_irq};
 use core::sync::atomic::AtomicU64;
 
 static TIMER_INTERRUPT_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -73,9 +75,11 @@ pub fn gicv3_handle_irq_el1() {
                 trace!("*** get spi irq id = {}", spi);
 
                 #[cfg(all(dwc_pcie, dwc_msi))]
-                if let Some(domain_id) = crate::pci::dwc_msi::get_domain_id_by_irq(Phys::new(spi)) {
-                    crate::pci::dwc_msi::dwc_msi_transfer_and_inject(domain_id, Phys::new(spi));
+                if let Some(domain_id) = get_domain_id_by_irq(Phys::new(spi)) {
                     deactivate_irq(id);
+                    if !dwc_msi_transfer_and_inject(domain_id, Phys::new(spi)) {
+                        write_sysreg!(icc_dir_el1, id.raw() as u64);
+                    }
                     continue;
                 }
                 HwIntId::Spi(spi)
