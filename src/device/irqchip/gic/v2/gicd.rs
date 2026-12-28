@@ -15,10 +15,10 @@
 //    Hangqi Ren <2572131118@qq.com>
 #![allow(unused_variables)]
 #![allow(dead_code)]
-use crate::device::irqchip::gicv2::gic_ref::GicRef;
-use crate::device::irqchip::gicv2::GICV2;
-use crate::device::irqchip::{SGIS_NUM, SPI_RANGE};
-use spin::{Mutex, Once};
+use crate::device::irqchip::gic::v2::gic_ref::GicRef;
+use crate::device::irqchip::gic::v2::GICV2;
+use crate::device::irqchip::{SGIS_NUM, SPI_BASE};
+use spin::Once;
 use tock_registers::interfaces::{Readable, Writeable};
 use tock_registers::register_structs;
 use tock_registers::registers::{ReadOnly, ReadWrite};
@@ -26,7 +26,7 @@ use tock_registers::registers::{ReadOnly, ReadWrite};
 
 // GICV2 interrupt layout.
 pub const GICV2_INTS_MAX: usize = 1024;
-pub const GICV2_PRIVATE_INTS_NUM: usize = SPI_RANGE.start;
+pub const GICV2_PRIVATE_INTS_NUM: usize = SPI_BASE as usize;
 
 // GICD Register numbers;
 pub const GICV2_INT_REGS_NUM: usize = GICV2_INTS_MAX / 32;
@@ -96,7 +96,6 @@ unsafe impl Sync for GicDistributor {}
 
 // GICD is globally unique.
 pub static GICD: Once<GicRef<GicDistributor>> = Once::new();
-pub static GICD_LOCK: Mutex<()> = Mutex::new(());
 
 pub fn gicd_init(gicd_base: usize) {
     GICD.call_once(|| unsafe { GicRef::new(gicd_base as *const GicDistributor) });

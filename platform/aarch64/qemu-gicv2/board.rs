@@ -13,6 +13,7 @@
 //
 // Authors:
 //
+use crate::device::irqchip::{gic_intids, IntId};
 use crate::{
     arch::{
         mmu::MemoryType,
@@ -106,8 +107,7 @@ pub const IRQ_WAKEUP_VIRTIO_DEVICE: usize = 32 + 0x20;
 
 // 35 36 37 38 -> pcie intx#
 // 65 -> ivc
-pub const ROOT_ZONE_IRQS_BITMAP: &[BitmapWord] =
-    &get_irqs_bitmap(&[33, 64, 77, 79, 35, 36, 37, 38, 65]);
+pub const ROOT_ZONE_IRQS: &[IntId] = &gic_intids([33, 64, 77, 79, 35, 36, 37, 38, 65]);
 
 pub const ROOT_ARCH_ZONE_CONFIG: HvArchZoneConfig = HvArchZoneConfig {
     is_aarch32: 0,

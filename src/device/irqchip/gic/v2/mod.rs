@@ -14,16 +14,19 @@
 // Authors:
 //    Hangqi Ren <2572131118@qq.com>
 use crate::arch::zone::{GicConfig, Gicv2Config, HvArchZoneConfig};
-use crate::device::irqchip::gicv2::gicc::gicc_init;
-use crate::device::irqchip::gicv2::gicc::GICC;
-use crate::device::irqchip::gicv2::gicd::gicd_init;
-use crate::device::irqchip::gicv2::gicd::GICD;
-use crate::device::irqchip::gicv2::gich::gich_init;
-use crate::device::irqchip::gicv2::gicv::gicv_init;
-use crate::device::irqchip::gicv2::pending::MAX_CPU_NUM;
+use crate::consts::MAX_CPU_NUM;
+use crate::device::irqchip::gic::v2::gicc::gicc_init;
+use crate::device::irqchip::gic::v2::gicc::GICC;
+use crate::device::irqchip::gic::v2::gicd::gicd_init;
+use crate::device::irqchip::gic::v2::gicd::GICD;
+use crate::device::irqchip::gic::v2::gich::gich_init;
+use crate::device::irqchip::gic::v2::gicv::gicv_init;
 use crate::platform::ROOT_ARCH_ZONE_CONFIG;
 use crate::zone::Zone;
 use spin::Once;
+
+// SGI sources and GICD_ITARGETSR are 8-bit CPU masks.
+const _: () = assert!(MAX_CPU_NUM <= 8, "GICv2 supports at most 8 CPUs");
 
 // GIC Distributor Definition.
 pub mod gicd;
@@ -39,9 +42,6 @@ pub mod gic;
 
 // GIC List register management.
 pub mod lr;
-
-// Virtual IRQs waiting for a free List register.
-pub mod pending;
 
 // GIC Hypervisor Interface Definition.
 pub mod gich;
@@ -111,7 +111,6 @@ pub fn primary_init_early() {
             );
         }
     };
-    pending::PENDING_VIRQS.call_once(|| pending::PendingIrqs::new(MAX_CPU_NUM));
 }
 
 pub fn percpu_init() {
@@ -125,5 +124,23 @@ impl Zone {
     pub fn arch_irqchip_reset(&self) {
         // todo
         panic!("todo: arch_irqchip_reset")
+    }
+}
+
+/// Source CPU of a guest SGI; GICv2 allows CPUs 0-7.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SgiSource(u8);
+
+impl SgiSource {
+    pub const fn new(cpu: usize) -> Option<Self> {
+        if cpu < MAX_CPU_NUM {
+            Some(Self(cpu as u8))
+        } else {
+            None
+        }
+    }
+
+    pub const fn bit(self) -> u8 {
+        1 << self.0
     }
 }

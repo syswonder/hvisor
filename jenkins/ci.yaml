@@ -29,6 +29,8 @@ bids:
       - KDIR=/home/light/DEMO/linux/linux-6.10
     tests:
       mode: qemu
+      zone1_commands:
+        - 'test "$(uname -m)" = riscv64'
       cases:
         - zone0_start
         - zone1_start
@@ -39,6 +41,8 @@ bids:
     tests:
       mode: qemu
       prepare_method: debugfs
+      zone1_commands:
+        - 'test "$(uname -m)" = aarch64'
       cases:
         - zone0_start
         - zone1_start
@@ -184,6 +188,7 @@ bids:
     tests:
       mode: qemu
       artifact_dir: qemu_asterinas
+      zone1_name: asterinas
       cases:
         - zone0_start
         - asterinas_zone1_regression

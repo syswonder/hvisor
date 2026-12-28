@@ -14,6 +14,7 @@
 // Authors:
 //
 
+use crate::device::irqchip::{gic_intids, IntId};
 use crate::{
     arch::{
         mmu::MemoryType,
@@ -130,7 +131,7 @@ pub const ROOT_ZONE_MEMORY_REGIONS: [HvConfigMemoryRegion; 12] = [
 ];
 
 pub const IRQ_WAKEUP_VIRTIO_DEVICE: usize = 32 + 0x20;
-pub const ROOT_ZONE_IRQS_BITMAP: &[BitmapWord] = &get_irqs_bitmap(&[
+pub const ROOT_ZONE_IRQS: &[IntId] = &gic_intids([
     64, 66, 114, 115, 118, 165, 194, 195, 210, 211, 228, 258, 266,
 ]);
 

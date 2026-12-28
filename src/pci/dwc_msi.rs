@@ -29,7 +29,7 @@ use crate::memory::Frame;
 #[cfg(all(dwc_pcie, dwc_msi))]
 use crate::{
     consts::{IPI_EVENT_DWC_MSI_INJECT, MAX_CPU_NUM},
-    device::irqchip::inject_irq,
+    device::irqchip::{inject_irq, Injection, Phys, SpiId},
     hypercall::SGI_IPI_ID,
 };
 
@@ -72,7 +72,7 @@ pub struct DwMsiDomain {
     pub doorbell_frame: Frame,
 
     /// Shared physical interrupt line used by this DWC RC MSI block
-    pub irq: u32,
+    pub irq: Phys<SpiId>,
 
     /// Per-zone allocation records for fast hwbit -> zone/cpu lookup
     pub bit_owners: Vec<DwMsiBitOwner>,
@@ -80,7 +80,7 @@ pub struct DwMsiDomain {
 
 impl DwMsiDomain {
     /// Create a new DW MSI domain for a PCIe RC
-    pub fn new(irq: u32) -> HvResult<Self> {
+    pub fn new(irq: Phys<SpiId>) -> HvResult<Self> {
         let doorbell_frame = Frame::new_zero()?;
 
         Ok(Self {
@@ -144,7 +144,7 @@ pub static DW_MSI_DOMAINS: Lazy<Mutex<BTreeMap<u8, DwMsiDomain>>> =
     Lazy::new(|| Mutex::new(BTreeMap::new()));
 
 #[cfg(all(dwc_pcie, dwc_msi))]
-static DWC_MSI_IPI_PENDING_IRQS: Lazy<Mutex<Vec<VecDeque<usize>>>> = Lazy::new(|| {
+static DWC_MSI_IPI_PENDING_IRQS: Lazy<Mutex<Vec<VecDeque<Phys<SpiId>>>>> = Lazy::new(|| {
     let mut queues = Vec::with_capacity(MAX_CPU_NUM);
     for _ in 0..MAX_CPU_NUM {
         queues.push(VecDeque::new());
@@ -153,7 +153,7 @@ static DWC_MSI_IPI_PENDING_IRQS: Lazy<Mutex<Vec<VecDeque<usize>>>> = Lazy::new(|
 });
 
 /// Initialize DW MSI domain for a given domain ID
-pub fn init_dwc_msi_domain(domain_id: u8, irq: u32) -> HvResult<()> {
+pub fn init_dwc_msi_domain(domain_id: u8, irq: Phys<SpiId>) -> HvResult<()> {
     let domain = DwMsiDomain::new(irq)?;
     let doorbell_paddr = domain.doorbell_paddr();
     DW_MSI_DOMAINS.lock().insert(domain_id, domain);
@@ -188,28 +188,25 @@ pub fn get_domain_doorbell_paddr(domain_id: u8) -> u64 {
 }
 
 /// Get the shared hardware MSI IRQ for a specific domain
-/// Returns 0 if domain not found
-pub fn get_domain_msi_irq(domain_id: u8) -> u32 {
+/// Returns None if domain not found
+pub fn get_domain_msi_irq(domain_id: u8) -> Option<Phys<SpiId>> {
     let domains = DW_MSI_DOMAINS.lock();
-    domains
-        .get(&domain_id)
-        .map(|domain| domain.irq)
-        .unwrap_or(0)
+    domains.get(&domain_id).map(|domain| domain.irq)
 }
 
 /// Check whether an IRQ is used as a shared DWC MSI hardware interrupt
-pub fn is_dwc_msi_irq(irq: u32) -> bool {
+pub fn is_dwc_msi_irq(irq: Phys<SpiId>) -> bool {
     let domains = DW_MSI_DOMAINS.lock();
     domains.values().any(|domain| domain.irq == irq)
 }
 
 /// Check whether an IRQ matches any configured DWC MSI hardware interrupt.
-pub fn is_dwc_msi_hwirq(irq: u32) -> bool {
+pub fn is_dwc_msi_hwirq(irq: Phys<SpiId>) -> bool {
     is_dwc_msi_irq(irq)
 }
 
 /// Return all domain IDs that share the specified DWC MSI hardware IRQ.
-pub fn get_domains_by_irq(irq: u32) -> Vec<u8> {
+pub fn get_domains_by_irq(irq: Phys<SpiId>) -> Vec<u8> {
     let domains = DW_MSI_DOMAINS.lock();
     domains
         .iter()
@@ -267,7 +264,7 @@ fn dwc_msi_pending_irq_bit(domain_id: u8) -> Option<u32> {
 }
 
 #[cfg(all(dwc_pcie, dwc_msi))]
-pub fn get_domain_id_by_irq(irq: u32) -> Option<u8> {
+pub fn get_domain_id_by_irq(irq: Phys<SpiId>) -> Option<u8> {
     let domains = DW_MSI_DOMAINS.lock();
     domains.iter().find_map(|(domain_id, domain)| {
         if domain.irq == irq {
@@ -279,7 +276,7 @@ pub fn get_domain_id_by_irq(irq: u32) -> Option<u8> {
 }
 
 #[cfg(all(dwc_pcie, dwc_msi))]
-fn enqueue_dwc_msi_ipi_irq(target_cpu: usize, irq_id: usize) -> bool {
+fn enqueue_dwc_msi_ipi_irq(target_cpu: usize, irq_id: Phys<SpiId>) -> bool {
     if target_cpu >= MAX_CPU_NUM {
         error!(
             "DWC MSI enqueue failed: invalid target cpu {}, irq {}",
@@ -298,7 +295,7 @@ fn enqueue_dwc_msi_ipi_irq(target_cpu: usize, irq_id: usize) -> bool {
 }
 
 #[cfg(all(dwc_pcie, dwc_msi))]
-fn pop_dwc_msi_ipi_irq(cpu_id: usize) -> Option<usize> {
+fn pop_dwc_msi_ipi_irq(cpu_id: usize) -> Option<Phys<SpiId>> {
     if cpu_id >= MAX_CPU_NUM {
         return None;
     }
@@ -308,11 +305,11 @@ fn pop_dwc_msi_ipi_irq(cpu_id: usize) -> Option<usize> {
 }
 
 #[cfg(all(dwc_pcie, dwc_msi))]
-pub fn dwc_msi_transfer_and_inject(domain_id: u8, irq_id: usize) {
+pub fn dwc_msi_transfer_and_inject(domain_id: u8, irq_id: Phys<SpiId>) {
     if let Some(irq_bit) = dwc_msi_pending_irq_bit(domain_id) {
         if let Some(target_cpu) = find_target_cpu(domain_id, irq_bit as usize) {
             if target_cpu == 0 {
-                inject_irq(irq_id, true);
+                inject_irq(Injection::hardware(irq_id.into()));
             } else {
                 if enqueue_dwc_msi_ipi_irq(target_cpu, irq_id) {
                     send_event(target_cpu, SGI_IPI_ID as usize, IPI_EVENT_DWC_MSI_INJECT);
@@ -335,7 +332,7 @@ pub fn dwc_msi_transfer_and_inject(domain_id: u8, irq_id: usize) {
 pub fn handle_dwc_msi_inject_event() {
     let cpu_id = this_cpu_data().id;
     if let Some(irq_id) = pop_dwc_msi_ipi_irq(cpu_id) {
-        inject_irq(irq_id, true);
+        inject_irq(Injection::hardware(irq_id.into()));
     } else {
         warn!("No pending DWC MSI IPI irq for cpu {}", cpu_id);
     }

@@ -19,9 +19,9 @@
 /// reference:
 /// 1. gicv2 spec : https://www.cl.cam.ac.uk/research/srg/han/ACS-P35/zynq/arm_gic_architecture_specification.pdf
 /// note: We don't actually use it. This is to ensure the integrity of GICV2.
-use crate::device::irqchip::gicv2::gic_ref::GicRef;
-use crate::device::irqchip::gicv2::gicc::GicCpuInterface;
-use crate::device::irqchip::gicv2::GICV2;
+use crate::device::irqchip::gic::v2::gic_ref::GicRef;
+use crate::device::irqchip::gic::v2::gicc::GicCpuInterface;
+use crate::device::irqchip::gic::v2::GICV2;
 use spin::Once;
 // Each CPU holds one GICV, and it has the same register layout as GICC.
 pub static GICV: Once<GicRef<GicCpuInterface>> = Once::new();

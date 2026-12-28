@@ -280,19 +280,19 @@ def runMatrixTests() {
     echo "Run tests via ci_runner [BID=${env.BID}, mode=${mode}]"
     if (mode == 'board') {
         def deployArg = bidCfg.tests.boot_source == 'local_fit' ? '' : '--deploy-tftp'
-        sh """
+        return sh(returnStatus: true, script: """
             export TERM=\${TERM:-xterm}
             sudo -E python3 jenkins/ci_runner.py \
                 --bid "${env.BID}" ${deployArg}
-        """
+        """)
     } else {
-        sh """
+        return sh(returnStatus: true, script: """
             export TERM=\${TERM:-xterm}
             ${toolchainPathShell()}
             ${qemuPathShell()}
             python3 jenkins/ci_runner.py \
                 --bid "${env.BID}"
-        """
+        """)
     }
 }
 
@@ -333,8 +333,21 @@ def runMatrixCell(String bid, Map profile) {
                         }
                     }
                 }
+                int testStatus = 0
                 stage("${bid} / Run test cases") {
-                    runMatrixTests()
+                    testStatus = runMatrixTests()
+                }
+                stage("${bid} / Check console log") {
+                    int logStatus = sh(
+                        returnStatus: true,
+                        script: "python3 jenkins/check_log_severity.py --bid '${bid}'",
+                    )
+                    if (logStatus != 0) {
+                        error("Console log check failed [BID=${bid}, tests=${testStatus}, console=${logStatus}]")
+                    }
+                }
+                if (testStatus != 0) {
+                    error("Integration tests failed [BID=${bid}, exit=${testStatus}]")
                 }
             }
         } catch (FlowInterruptedException interrupted) {

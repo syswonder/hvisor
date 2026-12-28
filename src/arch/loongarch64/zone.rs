@@ -15,13 +15,13 @@
 //      Yulong Han <wheatfox17@icloud.com>
 //
 use crate::device::irqchip::ls7a2000::chip::eio_core_isr_mmio_base;
-use crate::device::irqchip::GuestIrqSignal;
+use crate::device::irqchip::{post_guest_irq, GuestIrq};
 use crate::{
     arch::{
         cpu::this_cpu_id,
         ipi::SMP_BOOT_CPU,
         trap::GLOBAL_TRAP_CONTEXT_HELPER_PER_CPU,
-        vcpu::{VirtIpiRegs, INT_IPI},
+        vcpu::{GuestLine, VirtIpiRegs},
         Stage2PageTable,
     },
     config::*,
@@ -629,7 +629,7 @@ fn update_ipi_status(cpu: usize, update: impl FnOnce(u32) -> u32) -> u32 {
     let new = update(old);
     regs.status.store(new, Ordering::Release);
     if (old != 0) != (new != 0) {
-        crate::device::irqchip::post_guest_irq(cpu, INT_IPI, None, GuestIrqSignal::Level(new != 0));
+        post_guest_irq(cpu, GuestIrq::Line(GuestLine::IPI, new != 0));
     }
     old
 }

@@ -14,6 +14,7 @@
 // Authors:
 //
 
+use crate::device::irqchip::{gic_intids, IntId};
 use crate::pci_dev;
 use crate::{
     arch::{
@@ -217,7 +218,7 @@ pub const ROOT_ZONE_MEMORY_REGIONS: &[HvConfigMemoryRegion] = &[
     },
 ];
 
-pub const ROOT_ZONE_IRQS_BITMAP: &[BitmapWord] = &get_irqs_bitmap(&[
+pub const ROOT_ZONE_IRQS: &[IntId] = &gic_intids([
     // core / platform
     0x27, // arm-pmu
     0x29, // gic

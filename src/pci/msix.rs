@@ -21,6 +21,8 @@ use spin::RwLock;
 
 #[cfg(not(target_arch = "loongarch64"))]
 use crate::device::irqchip::inject_irq;
+#[cfg(target_arch = "aarch64")]
+use crate::device::irqchip::{Injection, SoftwareVid, VIntId};
 use crate::{
     arch::cpu::this_cpu_id,
     cpu_data::this_zone,
@@ -55,7 +57,7 @@ pub fn activate_msix() {
 pub fn get_arch_msix_backend() -> Option<Arc<RwLock<dyn MsixBackend>>> {
     #[cfg(all(target_arch = "aarch64", irq_gicv3))]
     {
-        use crate::device::irqchip::gicv3::msix_backend::get_gicv3_backend;
+        use crate::device::irqchip::gic::v3::msix_backend::get_gicv3_backend;
         return Some(get_gicv3_backend());
     }
 
@@ -249,7 +251,17 @@ impl MsixTableEntry {
     pub fn activate_irq(&self) {
         // info!("entry:{:x?}", self);
         match self.intid {
-            #[cfg(not(target_arch = "loongarch64"))]
+            #[cfg(target_arch = "aarch64")]
+            Some(x) => match VIntId::try_from(x)
+                .ok()
+                .and_then(|id| SoftwareVid::try_from(id).ok())
+            {
+                Some(id) => {
+                    inject_irq(Injection::software(id));
+                }
+                None => warn!("dropping invalid MSI-X INTID {:#x}", x),
+            },
+            #[cfg(not(any(target_arch = "aarch64", target_arch = "loongarch64")))]
             Some(x) => {
                 inject_irq(x, false);
             }

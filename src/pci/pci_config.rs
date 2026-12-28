@@ -58,6 +58,9 @@ use crate::{
     platform,
 };
 
+#[cfg(all(dwc_msi, dwc_pcie))]
+use crate::device::irqchip::{Phys, SpiId};
+
 #[cfg(loongarch64_pcie)]
 use crate::pci::{
     config_accessors::loongarch64::LoongArchConfigAccessor, pci_handler::mmio_vpci_direct_handler,
@@ -176,8 +179,16 @@ pub fn hvisor_pci_init(pci_config: &[HvPciConfig]) -> HvResult {
                 let msi_irq = platform::ROOT_DWC_ATU_CONFIG
                     .iter()
                     .find(|cfg| cfg.ecam_base == rootcomplex_config.ecam_base)
-                    .map(|cfg| cfg.dw_msi_irq as u32)
-                    .unwrap_or(0);
+                    .and_then(|cfg| u32::try_from(cfg.dw_msi_irq).ok())
+                    .and_then(SpiId::new)
+                    .map(Phys::new);
+                let Some(msi_irq) = msi_irq else {
+                    error!(
+                        "DWC MSI IRQ of PCI domain {} is missing or not an SPI",
+                        domain
+                    );
+                    return hv_result_err!(EINVAL);
+                };
                 crate::pci::dwc_msi::init_dwc_msi_domain(domain, msi_irq)?;
                 initialized_domains.push(domain);
             }

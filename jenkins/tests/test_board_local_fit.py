@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from board_flow import board_login, boot_board_zone0
-from ci_config import load_ci
+from ci_config import bid_log_name, load_ci
 from ci_runner import load_runtime_config, main, zone0_start
 from terminal import (
     Terminal,
@@ -107,13 +107,15 @@ class LocalFitSmokeTests(unittest.TestCase):
     def test_seaway_console_uses_a_distinct_archive_path(self):
         cfg = load_runtime_config(self.args)
         cfg["workspace"] = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        cfg["console_log"] = cfg["workspace"] / "logs" / bid_log_name(cfg["bid"])
         with (
-            patch("ci_runner.build_terminal") as build_terminal,
+            patch("ci_runner.Terminal.from_serial") as from_serial,
             patch("ci_runner.boot_board_zone0_with_retry"),
         ):
             self.assertEqual(zone0_start(cfg, None), 0)
-        build_terminal.assert_called_once_with(
-            cfg, cfg["workspace"] / "logs/aarch64__rk3588-seaway-smoke.log"
+        self.assertEqual(
+            from_serial.call_args.kwargs["log_path"],
+            cfg["workspace"] / "logs/aarch64__rk3588-seaway-smoke.log",
         )
 
     def test_default_boot_then_restart_into_the_verified_fit(self):

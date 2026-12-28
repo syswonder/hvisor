@@ -17,8 +17,7 @@
 use crate::{
     arch::cpu::{cpuid_to_mpidr_affinity, this_cpu_id},
     consts::{MAX_CPU_NUM, MAX_ZONE_NUM, PAGE_SIZE},
-    device::irqchip::LPI_START,
-    hypercall::SGI_IPI_ID,
+    device::irqchip::{LpiId, Phys, HOST_DOORBELL_SGI, LPI_BASE, MAINTENANCE_INTERRUPT},
     memory::Frame,
     zone::this_zone_id,
 };
@@ -32,7 +31,6 @@ use super::{
         GICD_ISACTIVER, GICD_ISENABLER, GICD_ISPENDR, GICD_TYPER,
     },
     host_gicd_base, host_gicr_base,
-    lr::MAINTENANCE_INTERRUPT,
 };
 
 pub const GICR_CTLR: usize = 0x0000;
@@ -78,7 +76,7 @@ pub fn enable_ipi() {
 
         let gicr_isenabler0 = (base + GICR_ISENABLER) as *mut u32;
         let gicr_ipriorityr0 = (base + GICR_IPRIORITYR) as *mut u32;
-        for irq_id in [SGI_IPI_ID, MAINTENANCE_INTERRUPT] {
+        for irq_id in [HOST_DOORBELL_SGI.raw(), MAINTENANCE_INTERRUPT.raw()] {
             let reg = irq_id / 4;
             let offset = irq_id % 4 * 8;
             let mask = ((1 << 8) - 1) << offset;
@@ -133,8 +131,8 @@ impl LpiPropTable {
         self.baser_list[zone_id]
     }
 
-    fn enable_one_lpi(&self, pintid: usize) {
-        let addr = self.phy_addr + (pintid - LPI_START);
+    fn enable_one_lpi(&self, pintid: Phys<LpiId>) {
+        let addr = self.phy_addr + (pintid.raw() - LPI_BASE) as usize;
         let val: u8 = 0b1;
         // no priority
         unsafe {
@@ -159,7 +157,7 @@ pub fn read_prop_baser() -> usize {
     lpt.read_prop_baser(this_zone_id())
 }
 
-pub fn enable_one_lpi(pintid: usize) {
+pub fn enable_one_lpi(pintid: Phys<LpiId>) {
     let lpt = LPT.get().unwrap().lock();
     lpt.enable_one_lpi(pintid);
 }
@@ -187,17 +185,17 @@ fn cpuid_to_gicr_affinity(cpu_id: usize) -> u64 {
 fn read_gicr_affinity(base: usize) -> u64 {
     let typer = unsafe {
         core::ptr::read_volatile(
-            (base + crate::device::irqchip::gicv3::gicr::GICR_TYPER) as *const u64,
+            (base + crate::device::irqchip::gic::v3::gicr::GICR_TYPER) as *const u64,
         )
     };
-    (typer & crate::device::irqchip::gicv3::GICR_TYPER_AFFINITY_VALUE_MASK)
-        >> crate::device::irqchip::gicv3::GICR_TYPER_AFFINITY_VALUE_SHIFT
+    (typer & crate::device::irqchip::gic::v3::GICR_TYPER_AFFINITY_VALUE_MASK)
+        >> crate::device::irqchip::gic::v3::GICR_TYPER_AFFINITY_VALUE_SHIFT
 }
 
 fn gicr_base_layout() -> GicrBaseLayout {
     // info!("Calculating GICR base layout...");
-    let gic = crate::device::irqchip::gicv3::GIC.get().unwrap();
-    let possible_num = gic.gicr_size / crate::device::irqchip::gicv3::PER_GICR_SIZE;
+    let gic = crate::device::irqchip::gic::v3::GIC.get().unwrap();
+    let possible_num = gic.gicr_size / crate::device::irqchip::gic::v3::PER_GICR_SIZE;
     let cpu_affinities: [u64; MAX_CPU_NUM] = core::array::from_fn(cpuid_to_gicr_affinity);
 
     let mut cpu_bases = vec![None; MAX_CPU_NUM];
@@ -216,13 +214,13 @@ fn gicr_base_layout() -> GicrBaseLayout {
             unused_bases.push(curr_base);
         }
 
-        curr_base += crate::device::irqchip::gicv3::PER_GICR_SIZE;
+        curr_base += crate::device::irqchip::gic::v3::PER_GICR_SIZE;
 
         // Once all CPUs are matched, remaining GICR frames are all treated as unused.
         if found_cpus == MAX_CPU_NUM {
             for _ in (idx + 1)..possible_num {
                 unused_bases.push(curr_base);
-                curr_base += crate::device::irqchip::gicv3::PER_GICR_SIZE;
+                curr_base += crate::device::irqchip::gic::v3::PER_GICR_SIZE;
             }
             break;
         }

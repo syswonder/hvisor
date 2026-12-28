@@ -15,26 +15,30 @@
 //    Hangqi Ren <2572131118@qq.com>
 use crate::arch::cpu::this_cpu_id;
 use crate::arch::zone::{GicConfig, Gicv2Config, HvArchZoneConfig};
+use crate::arch::GuestEdge;
 use crate::config::{BitmapWord, CONFIG_INTERRUPTS_BITMAP_BITS_PER_WORD};
+use crate::consts::MAX_CPU_NUM;
 use crate::cpu_data::{get_cpu_data, this_zone};
-use crate::device::irqchip::gicv2::gicd::{
+use crate::device::irqchip::gic::restrict_bitmask_access;
+use crate::device::irqchip::gic::v2::gicd::{
     get_max_int_num, GICD, GICD_CPENDSGIR_REG_OFFSET, GICD_CTRL_REG_OFFSET,
     GICD_ICACTIVER_REG_OFFSET, GICD_ICENABLER_REG_OFFSET, GICD_ICFGR_REG_OFFSET,
     GICD_ICPENDR_REG_OFFSET, GICD_IDENTIFICATION_NUM, GICD_IDENTIFICATION_OFFSET,
     GICD_IGROUPR_REG_OFFSET, GICD_IIDR_REG_OFFSET, GICD_IPRIORITYR_REG_OFFSET,
     GICD_ISACTIVER_REG_OFFSET, GICD_ISENABLER_REG_OFFSET, GICD_ISPENDR_REG_OFFSET,
-    GICD_ITARGETSR_REG_OFFSET, GICD_LOCK, GICD_SGIR_REG_OFFSET, GICD_SGIR_ROUTING_SHIFT,
+    GICD_ITARGETSR_REG_OFFSET, GICD_SGIR_REG_OFFSET, GICD_SGIR_ROUTING_SHIFT,
     GICD_SGIR_TARGET_LIST_FILTER_SHIFT, GICD_SPENDSGIR_REG_OFFSET, GICD_TYPER_REG_OFFSET,
     GICV2_CONFIG_REGS_NUM, GICV2_INT_REGS_NUM, GICV2_PRIO_REGS_NUM, GICV2_SGI_REGS_NUM,
     GICV2_TARGET_REGS_NUM,
 };
-use crate::device::irqchip::gicv2::lr::{
+use crate::device::irqchip::gic::v2::lr::{
     clear_guest_sgi_pending, clear_guest_sgi_pending_sources, read_pending_sgi_lr_summary,
-    MAINTENANCE_INTERRUPT,
 };
-use crate::device::irqchip::gicv2::pending::MAX_CPU_NUM;
-use crate::device::irqchip::gicv2::GICV2;
-use crate::device::irqchip::{is_sgi, GuestIrqSignal, PendingR0, SGIS_NUM, SPI_RANGE};
+use crate::device::irqchip::gic::v2::{SgiSource, GICV2};
+use crate::device::irqchip::{
+    post_guest_irq, reg_range, GuestIrq, PendingR0, Phys, SgiId, Virt, MAINTENANCE_INTERRUPT,
+    PPI_BASE, PPI_COUNT,
+};
 use crate::error::HvResult;
 use crate::memory::{mmio_perform_access, MMIOAccess, MemFlags, MemoryRegion};
 use crate::zone::Zone;
@@ -110,7 +114,7 @@ impl Zone {
         let mut inner = self.write();
         // Enable each cpu's sgi and ppi access permission, except the
         // maintenance interrupt that hvisor owns.
-        inner.irq_bitmap_mut()[0] = 0xffff_ffff & !(1 << MAINTENANCE_INTERRUPT);
+        inner.irq_bitmap_mut()[0] = 0xffff_ffff & !(1 << MAINTENANCE_INTERRUPT.raw());
 
         for i in 0..irqs_bitmap.len() {
             let word = irqs_bitmap[i];
@@ -140,107 +144,6 @@ impl Zone {
     }
 }
 
-pub fn reg_range(base: usize, n: usize, size: usize) -> core::ops::Range<usize> {
-    base..(base + n * size)
-}
-
-// extend from gicv3, support half-word and byte access.
-fn restrict_bitmask_access(
-    mmio: &mut MMIOAccess,
-    reg_index: usize,
-    bits_per_irq: usize,
-    is_poke: bool,
-    gicd_base: usize,
-) -> HvResult {
-    let zone = this_zone();
-    let zone_r = zone.read();
-    let mut access_mask: usize = 0;
-    /*
-     * In order to avoid division, the number of bits per irq is limited
-     * to powers of 2 for the moment.
-     */
-    let irqs_per_reg = 32 / bits_per_irq;
-    let irq_bits = (1 << bits_per_irq) - 1;
-    /* First, extract the first interrupt affected by this access */
-    let first_irq = reg_index * irqs_per_reg;
-    trace!("restrict_bitmask_access: first_irq: {}", first_irq);
-    trace!("mmio.address: {:#x}", mmio.address);
-    trace!("mmio.size: {:#x}", mmio.size);
-    trace!("mmio.value: {:#x}", mmio.value);
-    for irq in 0..irqs_per_reg {
-        if zone_r.irq_in_zone((first_irq + irq) as _) {
-            trace!("restrict visit irq {}", first_irq + irq);
-            access_mask |= irq_bits << (irq * bits_per_irq);
-        }
-    }
-
-    let mut other_mask: usize = 0;
-    for offset in 0..mmio.size {
-        other_mask |= 0xff << ((mmio.address + offset) % 4) * 8;
-    }
-    trace!(
-        "access_mask: {:#x}, other_mask: {:#x}",
-        access_mask,
-        other_mask
-    );
-
-    // add the mask of the other bits in the register
-    let address = mmio.address & 0xfffffffc;
-    let size = 4;
-    let offset = mmio.address & 0x3;
-    let value = mmio.value << (offset * 8);
-    let real_mask = access_mask & other_mask;
-    trace!("mmio.iswrite: {}", mmio.is_write);
-    trace!(
-        "address: {:#x}, size: {:#x}, value: {:#x}, real_mask: {:#x}",
-        address,
-        size,
-        value,
-        real_mask
-    );
-
-    let offset = mmio.address & 0x3;
-    mmio.address = mmio.address & 0xfffffffc;
-    mmio.size = 4;
-    mmio.value <<= offset * 8;
-    access_mask = access_mask & other_mask;
-
-    if !mmio.is_write {
-        /* Restrict the read value */
-        mmio_perform_access(gicd_base, mmio);
-        mmio.value &= access_mask;
-        mmio.value >>= offset * 8;
-        return Ok(());
-    }
-
-    if !is_poke {
-        trace!("is_poke is false");
-        /*
-         * Modify the existing value of this register by first reading
-         * it into mmio->value
-         * Relies on a spinlock since we need two mmio accesses.
-         */
-        let access_val = mmio.value;
-
-        let _lock = GICD_LOCK.lock();
-
-        mmio.is_write = false;
-        mmio_perform_access(gicd_base, mmio);
-
-        mmio.is_write = true;
-        mmio.value &= !access_mask;
-        mmio.value |= access_val & access_mask;
-        mmio_perform_access(gicd_base, mmio);
-
-        // drop lock automatically here
-    } else {
-        trace!("poke is true");
-        mmio.value &= access_mask;
-        mmio_perform_access(gicd_base, mmio);
-    }
-    Ok(())
-}
-
 // general GIC Distributor register access.
 fn vgicv2_dist_misc_access(mmio: &mut MMIOAccess, gicd_base: usize) -> HvResult {
     let reg = mmio.address;
@@ -265,7 +168,8 @@ fn vgicv2_dist_misc_access(mmio: &mut MMIOAccess, gicd_base: usize) -> HvResult 
     Ok(())
 }
 
-pub fn set_sgi_irq(irq_id: usize, target_list: usize, routing_mode: usize) {
+pub fn set_sgi_irq(sgi: Phys<SgiId>, target_list: usize, routing_mode: usize) {
+    let irq_id = sgi.index();
     let val = irq_id
         | target_list << GICD_SGIR_TARGET_LIST_FILTER_SHIFT
         | routing_mode << GICD_SGIR_ROUTING_SHIFT;
@@ -408,24 +312,18 @@ fn handle_gicd_intid_pending_access(
     if mmio.is_write {
         let mut reg = PendingR0::from_raw(mmio.value as u32);
         let sgis = reg.sgis();
-        for irq_id in 0..SGIS_NUM {
-            if !sgis.get_bit(irq_id) {
+        for sgi in Virt::<SgiId>::all() {
+            if !sgis.get_bit(sgi.index()) {
                 continue;
             }
             if is_clear {
-                clear_guest_sgi_pending(target_cpu, irq_id);
-            } else if target_cpu >= MAX_CPU_NUM {
-                // GICv2 can only encode sources 0..8.
+                clear_guest_sgi_pending(target_cpu, sgi);
+            } else if let Some(source) = SgiSource::new(target_cpu) {
+                post_guest_irq(target_cpu, GuestIrq::Edge(GuestEdge::Sgi(sgi, source)));
+            } else {
                 warn!(
                     "GICv2 SGI {} from CPU{} has no valid source",
-                    irq_id, target_cpu
-                );
-            } else {
-                crate::device::irqchip::post_guest_irq(
-                    target_cpu,
-                    irq_id,
-                    Some(target_cpu),
-                    GuestIrqSignal::Edge,
+                    sgi, target_cpu
                 );
             }
         }
@@ -437,9 +335,9 @@ fn handle_gicd_intid_pending_access(
     }
     mmio_perform_access(gicd_base, mmio);
     let mut sgi_pending = read_pending_sgi_lr_summary().pending_mask;
-    for irq_id in 0..SGIS_NUM {
-        if read_guest_sgi_source_mask(target_cpu, irq_id, 0) != 0 {
-            sgi_pending.set_bit(irq_id, true);
+    for sgi in Virt::<SgiId>::all() {
+        if read_guest_sgi_source_mask(target_cpu, sgi, 0) != 0 {
+            sgi_pending.set_bit(sgi.index(), true);
         }
     }
     // Hide host-owned PPI pending state, then overlay the software SGI state.
@@ -476,23 +374,22 @@ fn handle_gicd_sgi_pending_access(mmio: &mut MMIOAccess, is_clear: bool) -> HvRe
         let value = ((mmio.value as u32) << shift) & width_mask;
         for byte in 0..4 {
             let lane = byte * 8..byte * 8 + 8;
-            let irq_id = first_irq + byte;
-            if width_mask.get_bits(lane.clone()) == 0 || !is_sgi(irq_id) {
+            if width_mask.get_bits(lane.clone()) == 0 {
                 continue;
             }
+            let Ok(sgi) = Virt::<SgiId>::try_from(first_irq + byte) else {
+                continue;
+            };
             let source_mask = value.get_bits(lane) as u8;
             if is_clear {
-                clear_guest_sgi_pending_sources(target_cpu, irq_id, source_mask);
+                clear_guest_sgi_pending_sources(target_cpu, sgi, source_mask);
             } else {
-                for source in 0..8 {
-                    if source_mask.get_bit(source) {
-                        crate::device::irqchip::post_guest_irq(
-                            target_cpu,
-                            irq_id,
-                            Some(source),
-                            GuestIrqSignal::Edge,
-                        );
+                for cpu in 0..MAX_CPU_NUM {
+                    if !source_mask.get_bit(cpu) {
+                        continue;
                     }
+                    let source = SgiSource(cpu as u8);
+                    post_guest_irq(target_cpu, GuestIrq::Edge(GuestEdge::Sgi(sgi, source)));
                 }
             }
         }
@@ -502,10 +399,13 @@ fn handle_gicd_sgi_pending_access(mmio: &mut MMIOAccess, is_clear: bool) -> HvRe
     let lr_summary = read_pending_sgi_lr_summary();
     let mut value = 0u32;
     for byte in 0..4 {
-        let irq_id = first_irq + byte;
+        let Ok(sgi) = Virt::<SgiId>::try_from(first_irq + byte) else {
+            continue;
+        };
         value.set_bits(
             byte * 8..byte * 8 + 8,
-            read_guest_sgi_source_mask(target_cpu, irq_id, lr_summary.source_masks[irq_id]) as u32,
+            read_guest_sgi_source_mask(target_cpu, sgi, lr_summary.source_masks[sgi.index()])
+                as u32,
         );
     }
     mmio.value = ((value & width_mask) >> shift) as usize;
@@ -516,9 +416,9 @@ fn zone_owned_ppi_mask() -> u32 {
     let zone = this_zone();
     let zone_r = zone.read();
     let mut mask = 0u32;
-    for irq in SGIS_NUM..SPI_RANGE.start {
-        if irq != MAINTENANCE_INTERRUPT as usize && zone_r.irq_in_zone(irq as u32) {
-            mask.set_bit(irq, true);
+    for irq in PPI_BASE..PPI_BASE + PPI_COUNT {
+        if irq != MAINTENANCE_INTERRUPT.raw() && zone_r.irq_in_zone(irq) {
+            mask.set_bit(irq as usize, true);
         }
     }
     mask
@@ -526,8 +426,9 @@ fn zone_owned_ppi_mask() -> u32 {
 
 // Pending SGI sources not held by a local LR. A source deferred behind an LR
 // of the same SGI stays here while its pending bitmap bit is clear.
-fn read_guest_sgi_source_mask(target_cpu: usize, irq_id: usize, lr_source_mask: u8) -> u8 {
-    get_cpu_data(target_cpu).vcpu.arch.sgi_source[irq_id].load(Ordering::Acquire) | lr_source_mask
+fn read_guest_sgi_source_mask(target_cpu: usize, sgi: Virt<SgiId>, lr_source_mask: u8) -> u8 {
+    get_cpu_data(target_cpu).vcpu.arch.sgi_source[sgi.index()].load(Ordering::Acquire)
+        | lr_source_mask
 }
 
 fn ignore_unsupported_gicd_access(mmio: &mut MMIOAccess) -> HvResult {

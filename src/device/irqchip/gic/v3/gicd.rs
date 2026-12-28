@@ -17,11 +17,8 @@
 #![allow(dead_code)]
 
 use core::ptr::write_volatile;
-use spin::Mutex;
 
 use super::host_gicd_base;
-
-pub static GICD_LOCK: Mutex<()> = Mutex::new(());
 
 pub const GICD_CTLR: usize = 0x0000;
 pub const GICD_CTLR_ARE_NS: usize = 1 << 5;
