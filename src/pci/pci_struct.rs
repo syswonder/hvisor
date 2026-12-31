@@ -1338,7 +1338,7 @@ impl VirtualPciConfigSpace {
         for i in msix_entries {
             msix_backend
                 .read()
-                .activate_irq(self.bdf.requester_id() as usize, &i);
+                .activate_irq(self.vbdf.requester_id() as usize, &i);
         }
     }
 }
