@@ -499,6 +499,7 @@ impl VirtioPciCommonCfg {
                 }
                 0x1c => {
                     self.queue_list[self.queue_select].write().queue_enable = value as u16;
+                    return true;
                 }
                 // 0x1e is read-only for driver
                 _ => {
