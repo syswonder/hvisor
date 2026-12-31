@@ -401,7 +401,8 @@ impl Zone {
                                         + ((bdf.device() as u64) << 15)
                                         + ((bdf.function() as u64) << 12);
                                     let dev = virt_dev_init(bdf, base, dev_type);
-                                    if let Some(x) = dev {
+                                    if let Some(mut x) = dev {
+                                        x.set_vbdf(vbdf, target_pci_config.bus_range_end as u8);
                                         inner.vpci_bus_mut().insert(vbdf, x);
                                     }
                                 } else {
