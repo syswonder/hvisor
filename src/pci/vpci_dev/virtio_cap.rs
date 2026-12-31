@@ -20,13 +20,17 @@ use core::{fmt::Debug, sync::atomic::fence};
 use alloc::{sync::Arc, vec::Vec};
 use spin::rwlock::RwLock;
 
+#[cfg(virtio_pci)]
+use crate::{
+    arch::GuestEdge,
+    device::irqchip::{post_guest_irq, GuestIrq, SpiId, Virt},
+    platform::{IRQ_WAKEUP_VIRTIO_PCI_CONFIG, IRQ_WAKEUP_VIRTIO_PCI_DATA},
+};
 use crate::{
     device::virtio_trampoline::{
         VirtioPCIConfigInfo, VirtioPCIDataInfo, VirtqueueAreaInfo, MAX_DEVS, VIRTIO_PCI_BRIDGE,
     },
     error::HvResult,
-    event::{send_event, IPI_EVENT_VIRTIO_PCI_CONFIG, IPI_EVENT_VIRTIO_PCI_DATA},
-    hypercall::SGI_IPI_ID,
     memory::MMIOAccess,
     pci::{
         msix::MsixTable,
@@ -439,7 +443,8 @@ impl VirtioPciCommonCfg {
         }
         let mut pci_bridge = VIRTIO_PCI_BRIDGE.lock();
         let request_id = pci_bridge.push_config_req(config_info)?;
-        send_event(0, SGI_IPI_ID as usize, IPI_EVENT_VIRTIO_PCI_CONFIG);
+        #[cfg(virtio_pci)]
+        post_virtio_pci_irq(IRQ_WAKEUP_VIRTIO_PCI_CONFIG);
         let dev_id = pci_bridge.til_config_finish(request_id)?;
         for i in self.queue_list.iter() {
             i.write().set_dev_id(dev_id);
@@ -737,9 +742,22 @@ impl AreaInBar for VirtioNotifyCap {
                 error!("virtio pci data enqueue failed: {:?}", err);
                 return Err(err);
             }
-            send_event(0, SGI_IPI_ID as usize, IPI_EVENT_VIRTIO_PCI_DATA);
+            #[cfg(virtio_pci)]
+            post_virtio_pci_irq(IRQ_WAKEUP_VIRTIO_PCI_DATA);
             fence(core::sync::atomic::Ordering::SeqCst);
         }
         Ok(())
+    }
+}
+
+/// Notify vCPU 0 without the legacy per-CPU event FIFO.
+///
+/// The removed CONFIG/DATA event handlers injected a software SPI on CPU 0;
+/// posting to the vCPU's pending IRQ state preserves that target.
+#[cfg(virtio_pci)]
+fn post_virtio_pci_irq(irq: usize) {
+    let irq = SpiId::from_const(irq as u32);
+    if !post_guest_irq(0, GuestIrq::Edge(GuestEdge::SwSpi(Virt::new(irq)))) {
+        warn!("failed to post virtio-pci IRQ {}", irq);
     }
 }

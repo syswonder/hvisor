@@ -15,25 +15,18 @@
 //
 #![allow(unused)]
 #[cfg(virtio_pci)]
-use crate::device::irqchip::{inject_irq, Injection, SpiId, Virt};
+use crate::pci::msix::activate_msix;
 use crate::{
     arch::cpu::this_cpu_id,
     arch::ipi::arch_notify_event,
     consts::{IPI_EVENT_VCPU_SUSPEND, MAX_CPU_NUM},
     cpu_data::{this_cpu_data, vcpu_suspend, CpuSet},
 };
-#[cfg(virtio_pci)]
-use crate::{
-    pci::msix::activate_msix,
-    platform::{IRQ_WAKEUP_VIRTIO_PCI_CONFIG, IRQ_WAKEUP_VIRTIO_PCI_DATA},
-};
 use alloc::{collections::VecDeque, vec::Vec};
 use spin::Mutex;
 
 pub const IPI_EVENT_WAKEUP: usize = 0;
 pub const IPI_EVENT_SHUTDOWN: usize = 1;
-pub const IPI_EVENT_VIRTIO_PCI_CONFIG: usize = 10;
-pub const IPI_EVENT_VIRTIO_PCI_DATA: usize = 11;
 pub const IPI_EVENT_VIRTIO_PCI_DONE: usize = 12;
 
 // Legacy per-CPU event FIFO, used by `send_event()` and drained through
@@ -118,18 +111,6 @@ fn handle_event(event: Option<usize>) -> bool {
             }
             cpu_data.arch_cpu.idle();
             false
-        }
-        #[cfg(virtio_pci)]
-        Some(IPI_EVENT_VIRTIO_PCI_CONFIG) => {
-            const IRQ: SpiId = SpiId::from_const(IRQ_WAKEUP_VIRTIO_PCI_CONFIG as u32);
-            inject_irq(Injection::software(Virt::new(IRQ)));
-            true
-        }
-        #[cfg(virtio_pci)]
-        Some(IPI_EVENT_VIRTIO_PCI_DATA) => {
-            const IRQ: SpiId = SpiId::from_const(IRQ_WAKEUP_VIRTIO_PCI_DATA as u32);
-            inject_irq(Injection::software(Virt::new(IRQ)));
-            true
         }
         #[cfg(virtio_pci)]
         Some(IPI_EVENT_VIRTIO_PCI_DONE) => {
