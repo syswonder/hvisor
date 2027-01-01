@@ -27,7 +27,7 @@ bitvec = { version = "1.0.1", default-features = false, features = [
     "alloc",
 ] }
 heapless = { version = "0.8.0 " }
-percpu = { package = "percpu", version = "0.2", features = ["arm-el2"] }
+percpu = { package = "percpu", version = "0.4", features = ["arm-el2"] }
 
 [target.'cfg(target_arch = "aarch64")'.dependencies]
 aarch64-cpu = "9.4.0"
