@@ -108,7 +108,15 @@ fn handle_virtio_pci_read(
             Ok(Some(res))
         }),
 
-        EndpointField::Bar(n) => dev.with_bar_ref(n, |x| Ok(Some(x.read() as usize))),
+        EndpointField::Bar(n) => dev.with_bar_ref_mut(n, |x| {
+            if x.get_size_read() {
+                let value = x.get_size_with_flag();
+                x.clear_size_read();
+                Ok(Some(value as usize))
+            } else {
+                Ok(Some(x.read() as usize))
+            }
+        }),
 
         EndpointField::Status => {
             // enable capability list
