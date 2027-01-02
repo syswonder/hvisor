@@ -136,6 +136,19 @@ elif [ "${ARCH}" = "x86_64" ] && [ "${BOARD}" = "qemu" ] && [ ! -f "${VIRTDISK_D
     fi
     chown --reference="${ROOTFS_IMG}" "${VIRTDISK_DIR}/rootfs2.img"
     chmod u+rw "${VIRTDISK_DIR}/rootfs2.img"
+elif [ "${ARCH}" = "riscv64" ] && { [ "${BOARD}" = "qemu-plic" ] || [ "${BOARD}" = "qemu-aia" ]; } && [ ! -f "${VIRTDISK_DIR}/rootfs2.ext4" ]; then
+    if [ -f "${ROOTFS_DIR}/root/rootfs2.ext4" ]; then
+        cp --sparse=always "${ROOTFS_DIR}/root/rootfs2.ext4" "${VIRTDISK_DIR}/rootfs2.ext4"
+    elif [ -f "${ROOTFS_DIR}/root/riscv_rootfs2.img" ]; then
+        cp --sparse=always "${ROOTFS_DIR}/root/riscv_rootfs2.img" "${VIRTDISK_DIR}/rootfs2.ext4"
+    elif [ -f "${ROOTFS_DIR}/home/riscv64/riscv_rootfs2.img" ]; then
+        cp --sparse=always "${ROOTFS_DIR}/home/riscv64/riscv_rootfs2.img" "${VIRTDISK_DIR}/rootfs2.ext4"
+    else
+        echo "error: supply ${VIRTDISK_DIR}/rootfs2.ext4 or include rootfs2 in rootfs1" >&2
+        exit 1
+    fi
+    chown --reference="${ROOTFS_IMG}" "${VIRTDISK_DIR}/rootfs2.ext4"
+    chmod u+rw "${VIRTDISK_DIR}/rootfs2.ext4"
 fi
 
 if [ "${ARCH}" != "x86_64" ]; then
