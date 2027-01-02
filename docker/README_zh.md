@@ -5,7 +5,9 @@
 镜像包含：
 
 - rustup，构建镜像时从 `rust-toolchain.toml` 安装工具链；
-- `hvisor-tool` 需要的 aarch64、riscv64、loongarch64、x86_64 四套交叉工具链；
+- `hvisor-tool` 需要的 aarch64、riscv64、loongarch64、x86_64 四套交叉工具链，包括对应的 libc 与 Linux UAPI 头文件；
+- 供 `mmdebstrap` 使用的 `gnupg` 和 `arch-test`；
+- 静态 qemu-user 模拟器及其 binfmt 注册配置；
 - QEMU、`dtc`、`u-boot-tools`、`mmdebstrap`、`e2fsprogs` 等工具。
 
 ## 构建
@@ -76,6 +78,21 @@ docker run --rm -it \
   --device /dev/net/tun --cap-add NET_ADMIN \
   -v "$PWD:/workspace/hvisor" hvisor-dev bash
 ```
+
+### 跨架构 rootfs 构建
+
+使用 `mmdebstrap`（默认 chroot 模式）为其他架构构建 Debian rootfs 时，会在新 rootfs 内执行目标架构的软件包维护脚本。因此宿主机必须为目标架构启用 `binfmt_misc` 注册，容器还需要 mount 权限，例如：
+
+```bash
+docker run --rm -it \
+  --cap-add SYS_ADMIN \
+  --security-opt seccomp=unconfined \
+  --security-opt apparmor=unconfined \
+  -v "$PWD:/workspace/hvisor" \
+  hvisor-dev bash
+```
+
+镜像通过 `qemu-user-hwe` 和 `qemu-user-binfmt-hwe` 提供 `/usr/bin/qemu-*` 与 `/usr/lib/binfmt.d/*.conf`，但普通容器不会自动注册这些条目。安装软件包或 bind mount 宿主机的 `binfmt_misc` 目录都不会创建注册项；请在启动容器前在宿主机完成目标架构的注册。`mmdebstrap` 的 chrootless 模式可不执行目标二进制，但限制较多；正常的 rootfs 构建流程需要宿主机的 binfmt 注册。
 
 ## 说明
 

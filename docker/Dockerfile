@@ -17,14 +17,28 @@ ENV DEBIAN_FRONTEND=noninteractive
 
 # qemu-hwe from 26.04 (currently 10.2.x, which satisfies the RISC-V rva23s64
 # requirement of >= 10.1). The four cross toolchains cover the aarch64 /
-# riscv64 / loongarch64 / x86_64 hvisor-tool builds.
+# riscv64 / loongarch64 / x86_64 hvisor-tool builds. Cross libc/kernel
+# headers are needed by hvisor-tool because apt runs with
+# --no-install-recommends.
+#
+# The mmdebstrap-based foreign-architecture rootfs workflow (chroot mode)
+# relies on binfmt_misc registration and container mount privileges. In
+# Ubuntu 26.04 qemu-user-static is a virtual package provided by
+# qemu-user-binfmt-hwe; qemu-user-hwe supplies the static emulators.
+# Installing qemu-user-binfmt-hwe only ships binfmt configuration files and
+# does not register them in a plain container. Use the -hwe variants to match
+# the qemu-system-hwe packages.
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates curl wget xz-utils git \
         build-essential flex bison bc libssl-dev libelf-dev \
-        python3 python3-venv \
+        python3 python3-venv gnupg arch-test \
         device-tree-compiler u-boot-tools \
-        qemu-system-hwe qemu-utils-hwe \
+        qemu-system-hwe qemu-utils-hwe qemu-user-hwe qemu-user-binfmt-hwe \
         gcc-aarch64-linux-gnu gcc-riscv64-linux-gnu gcc-loongarch64-linux-gnu gcc-x86-64-linux-gnu \
+        libc6-dev-arm64-cross linux-libc-dev-arm64-cross \
+        libc6-dev-riscv64-cross linux-libc-dev-riscv64-cross \
+        libc6-dev-loong64-cross linux-libc-dev-loong64-cross \
+        libc6-dev-amd64-cross linux-libc-dev-amd64-cross \
         e2fsprogs cpio gzip busybox-static tio \
         mmdebstrap debian-archive-keyring \
     && rm -rf /var/lib/apt/lists/*
