@@ -442,9 +442,9 @@ class Terminal:
             time.sleep(poll_interval)
         return False
 
-    def send(self, command: str) -> None:
+    def send(self, command: str, *, end: str = "\n") -> None:
         self._ensure_open()
-        payload = command.rstrip("\n") + "\n"
+        payload = command.rstrip("\n") + end
         self.backend.write(payload.encode(self.encoding, errors="replace"))
 
     def read_for(

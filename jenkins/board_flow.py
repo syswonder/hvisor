@@ -303,8 +303,186 @@ def send_board_uboot_commands(cfg: dict[str, Any], term: Terminal) -> None:
             board_wait_uboot_prompt(term, uboot_ready, timeout=step_timeout)
 
 
+def boot_local_fit(cfg: dict[str, Any], term: Terminal, power_offset: int) -> None:
+    shell = zone0_ready_pattern(cfg)
+    timeout = cfg["zone0_shell_timeout"]
+    firmware = cfg["uboot_interrupt_pattern"]
+    prompt_timeout = cfg["uboot_prompt_timeout"]
+    print("[board] waiting for the default eMMC boot", flush=True)
+    if not term.wait_pattern(
+        firmware, timeout=prompt_timeout, from_offset=power_offset
+    ):
+        raise TerminalTimeoutError("no boot firmware output after relay power cycle")
+    boot_start = re.search(firmware, term.tail_since(power_offset))
+    assert boot_start is not None
+    if not term.wait_pattern(
+        shell, timeout=timeout, from_offset=power_offset + boot_start.end()
+    ):
+        raise TerminalTimeoutError("timed out waiting for the default eMMC boot")
+
+    fit = cfg["local_fit"]
+    checksum_line = shlex.quote(f"{fit['sha256']}  {fit['path']}")
+    board_run_check(term, f"echo {checksum_line} | sha256sum -c -")
+    print(f"[board] verified SHA-256 of {fit['path']}", flush=True)
+    board_run_check(term, "sync")
+
+    reboot_offset = term.offset()
+    term.send("systemctl reboot")
+    interrupt_fit_boot(cfg, term, reboot_offset)
+    commands = cfg["uboot_cmds"]
+    for command in commands[:-1]:
+        run_uboot_checked(cfg, term, command)
+
+    offset = term.offset()
+    term.send(commands[-1])
+    if not term.wait_pattern(shell, timeout=timeout, from_offset=offset):
+        raise TerminalTimeoutError("timed out waiting for Zone 0 after local FIT boot")
+    print("[board] Zone 0 reached from the preinstalled FIT", flush=True)
+
+
+def interrupt_fit_boot(cfg: dict[str, Any], term: Terminal, start: int) -> None:
+    if not term.wait_pattern(
+        cfg["uboot_interrupt_pattern"],
+        timeout=cfg["uboot_prompt_timeout"],
+        from_offset=start,
+    ):
+        raise TerminalTimeoutError("timed out waiting for FIT boot firmware")
+
+    prompt = cfg["uboot_ready_pattern"]
+    deadline = time.monotonic() + cfg["uboot_autoboot_window"]
+    # Start during early firmware output, before the zero-second countdown.
+    while time.monotonic() < deadline:
+        term.send("\x03", end="")
+        if term.wait_pattern(prompt, timeout=0.05, from_offset=start):
+            break
+    else:
+        raise TerminalTimeoutError("timed out interrupting autoboot with Ctrl+C")
+
+    if re.search(r"(?m)^boot mode: recovery\b", term.tail_since(start)):
+        raise TerminalCommandError("U-Boot entered recovery mode")
+
+
+def run_uboot_checked(cfg: dict[str, Any], term: Terminal, command: str) -> str:
+    marker = f"__CI_UBOOT_{uuid.uuid4().hex[:6]}"
+    result = rf"(?m)^{marker}:([01])\r*$"
+    offset = term.offset()
+    # Some network errors leave the cursor in the middle of the line.
+    term.send(f"if {command}; then echo {marker}:0; else echo; echo {marker}:1; fi")
+    timeout = cfg["uboot_step_timeout"]
+    if not term.wait_pattern(result, timeout=timeout, from_offset=offset):
+        raise TerminalTimeoutError(f"timed out checking U-Boot command: {command}")
+    output = term.tail_since(offset)
+    match = re.search(result, output)
+    if not match or match[1] != "0":
+        raise TerminalCommandError(f"U-Boot command failed: {command}\n{output[-300:]}")
+    if not term.wait_pattern(
+        cfg["uboot_ready_pattern"], timeout=timeout, from_offset=offset + match.end()
+    ):
+        raise TerminalTimeoutError(f"no U-Boot prompt after: {command}")
+    return output[: match.start()]
+
+
+def release_seaway_phy(cfg: dict[str, Any], term: Terminal) -> None:
+    """Deassert NJ V10 GMAC0 reset. Stock U-Boot toggles GPIO4_B3 instead."""
+
+    def read_register(addr: str) -> int:
+        reply = run_uboot_checked(cfg, term, f"md.l {addr} 1")
+        value = re.search(rf"(?m)^{addr}: ([0-9a-f]{{8}})\b", reply)
+        if not value:
+            raise TerminalCommandError(f"could not read PHY GPIO register {addr}")
+        return int(value[1], 16)
+
+    if (
+        "rockchip,rk3588" not in run_uboot_checked(cfg, term, "fdt print / compatible")
+        or "0xfec20000" not in run_uboot_checked(cfg, term, "fdt print gpio1 reg")
+        or read_register("fec20078") != 0x0101157C
+        or read_register("fd5f8024") & 0xF00
+    ):
+        raise TerminalCommandError("unexpected RK3588 GPIO1_A6 configuration")
+    # GPIO v2 high halfword is a write mask. Set only A6, data before direction.
+    run_uboot_checked(cfg, term, "mw.l fec20000 00400040 1")
+    run_uboot_checked(cfg, term, "mw.l fec20008 00400040 1")
+    time.sleep(0.1)
+    if not read_register("fec20070") & 0x40:
+        raise TerminalCommandError("GPIO1_A6 still holds the PHY in reset")
+
+
+def boot_tftp_fit(cfg: dict[str, Any], term: Terminal, power_offset: int) -> None:
+    interrupt_fit_boot(cfg, term, power_offset)
+    boot_log = term.tail_since(power_offset)
+    if re.search(r"(?mi)^Net:[ \t]+No ethernet found\.\s*$", boot_log):
+        raise TerminalCommandError(
+            "U-Boot found no Ethernet device for TFTP. Check the boot device tree."
+        )
+    fit = cfg["tftp_fit"]
+    if fit.get("release_phy_reset"):
+        release_seaway_phy(cfg, term)
+    for name, value in (
+        ("ethrotate", "no"),
+        ("netretry", "no"),
+        ("ethact", fit["ethact"]),
+        ("ipaddr", cfg["board_ip"]),
+        ("netmask", cfg["board_netmask"]),
+        ("serverip", cfg["host_ip"]),
+    ):
+        run_uboot_checked(cfg, term, f"setenv {name} {value}")
+
+    download, checksum, extract, boot = cfg["uboot_cmds"]
+    download = download.replace("{host_ip}", cfg["host_ip"]).replace(
+        "{fit_path}", cfg["fit_path"]
+    )
+    output = run_uboot_checked(cfg, term, download)
+    meta = cfg["fit_meta"]
+    size = meta["size"]
+    if not re.search(rf"(?m)^Bytes transferred = {size} \({size:x} hex\)\r*$", output):
+        raise TerminalCommandError("TFTP FIT length mismatch")
+    output = run_uboot_checked(cfg, term, checksum)
+    crc = re.search(r"(?m)^CRC32 for .* ==> ([0-9a-f]{8})\r*$", output)
+    if not crc or crc[1] != meta["crc32"]:
+        raise TerminalCommandError("TFTP FIT CRC32 mismatch")
+    run_uboot_checked(cfg, term, extract)
+    offset = term.offset()
+    term.send(boot)
+    firmware = cfg["uboot_interrupt_pattern"]
+    failure = r"panic occurred|Kernel panic|unhandled mmio fault|Synchronous Abort"
+    shell = zone0_ready_pattern(cfg)
+    if not term.wait_pattern(
+        rf"{firmware}|{failure}|^=>[ \t]*\r*$|{shell}",
+        timeout=cfg["zone0_shell_timeout"],
+        from_offset=offset,
+    ):
+        raise TerminalTimeoutError("timed out waiting for Zone 0 after TFTP FIT boot")
+    log = term.tail_since(offset)
+    if error := re.search(failure, log):
+        raise TerminalCommandError(f"Zone 0 boot failed: {error[0]}")
+    if re.search(firmware, log) or re.search(cfg["uboot_ready_pattern"], log):
+        raise TerminalCommandError("unexpected reset or U-Boot prompt after bootm")
+
+    marker = meta["marker"]
+    if (
+        not re.search(rf"(?m)^\s*Description:\s+{re.escape(marker)}\r*$", log)
+        or not re.search(rf"(?m)^\s*Hash value:\s+{meta['hvisor_sha256']}\r*$", log)
+        or "Hello, start HVISOR at 0x500000!" not in log
+        or not re.search(shell, log)
+    ):
+        raise TerminalCommandError("missing current hvisor FIT marker, hash or startup")
+    stamp = board_run_check(
+        term, r"tr '\000' '\n' < /proc/device-tree/chosen/hvisor,ci-build"
+    )
+    if marker not in stamp.splitlines():
+        raise TerminalCommandError("wrong Zone 0 build marker")
+    print(f"[board] verified TFTP FIT in Zone 0: {marker}", flush=True)
+
+
 def boot_board_zone0(cfg: dict[str, Any], term: Terminal) -> None:
+    offset = term.offset()
     board_power_cycle(cfg)
+    if cfg.get("boot_source") == "local_fit":
+        boot_local_fit(cfg, term, offset)
+        return
+    if cfg.get("boot_source") == "tftp_fit":
+        boot_tftp_fit(cfg, term, offset)
+        return
     send_board_uboot_commands(cfg, term)
     timeout = float(cfg.get("zone0_shell_timeout", 180.0))
     if not term.wait_pattern(zone0_ready_pattern(cfg), timeout=timeout):
@@ -726,16 +904,24 @@ def parse_boot_script_lines(content: str) -> list[str]:
     return lines
 
 
+def zone_list_shows_running(output: str, zone_name: str = "linux2") -> None:
+    """hvisor-tool zone list returns zone count as exit code; validate output instead."""
+    for line in output.splitlines():
+        columns = [column.strip() for column in line.strip().strip("|").split("|")]
+        if len(columns) == 4 and columns[2] == zone_name and columns[3] == "running":
+            return
+    raise TerminalCommandError(
+        f"zone list missing running {zone_name!r}:\n{output.strip()}"
+    )
+
+
 def board_zone_list_shows_running(
     term: Terminal,
     zone_name: str = "linux2",
 ) -> None:
     # hvisor-tool returns zone count (non-zero) from zone list; validate output instead.
     _, out = board_run(term, "./hvisor zone list", timeout=15.0)
-    if zone_name not in out or "running" not in out:
-        raise TerminalCommandError(
-            f"zone list missing running {zone_name!r}:\n{out.strip()}"
-        )
+    zone_list_shows_running(out, zone_name)
 
 
 def boot_line_command(work_dir: str, line: str) -> str:
@@ -773,6 +959,15 @@ def zone1_session(cfg: dict[str, Any], term: Terminal, pts: str) -> Iterator[Non
         else:
             raise TerminalTimeoutError("Zone 1 did not respond to a shell command")
 
+        if cfg.get("boot_source") == "tftp_fit":
+            rc, stamp = term.run(
+                "zone1-marker",
+                r"tr '\000' '\n' < /proc/device-tree/chosen/hvisor,ci-guest",
+                timeout=timeout,
+            )
+            if rc or cfg["fit_meta"]["marker"] not in stamp.splitlines():
+                raise TerminalCommandError("wrong Zone 1 build marker")
+            print(f"[board] verified Zone 1: {cfg['fit_meta']['marker']}", flush=True)
         for command in cfg["zone1_commands"]:
             rc, _ = term.run("zone1-command", command, timeout=timeout)
             if rc != 0:
@@ -817,11 +1012,47 @@ def boot_board_zone0_with_retry(cfg: dict[str, Any], term: Terminal) -> None:
 def board_login(cfg: dict[str, Any], term: Terminal) -> int:
     prepare_board_shell(cfg, term)
     check_login_tools(cfg, term)
+    if cfg.get("boot_source") in ("local_fit", "tftp_fit"):
+        board_run_check(term, "sync")
     return 0
+
+
+def pull_zone1_tftp(cfg: dict[str, Any], term: Terminal) -> None:
+    """Fetch the current cell's guest over the Linux interface, without SSH keys."""
+    iface = shlex.quote(cfg["board_iface"])
+    host = cfg["host_ip"]
+    addr = cfg["board_ip"]
+    prefix = netmask_prefix(cfg["board_netmask"])
+    board_run_check(term, f"ip link set {iface} up")
+    board_run_check(term, f"ip addr replace {addr}/{prefix} dev {iface}")
+    # A second, disconnected NIC can retain the same subnet from the stock OS.
+    board_run_check(term, f"ip route replace {host}/32 dev {iface} src {addr}")
+    board_run_check(term, f"ip route get {host} | grep -F 'dev {iface} '")
+    rc, output = board_run(term, f"ping -I {iface} -c 3 -W 3 {host}")
+    save_case_log(cfg, "deploy_ping.log", output)
+    if rc:
+        board_run(term, f"ip -s link show {iface}; ip neigh show {host}")
+        board_run(term, "grep -E 'eth[01]|fe1b0000|fe1c0000' /proc/interrupts")
+        raise TerminalCommandError(f"Linux ping to {host} via {iface} failed")
+    directory = "/run/hv-" + uuid.uuid4().hex[:8]
+    board_run_check(term, f"mkdir -m 700 {directory} && cd {directory}")
+    remote = shlex.quote(cfg["zone1_path"])
+    board_run_check(
+        term, f"timeout 90 busybox tftp -g -r {remote} -l z.tgz {host}", timeout=100
+    )
+    digest = cfg["fit_meta"]["zone1_bundle_sha256"]
+    board_run_check(term, f"echo '{digest}  z.tgz' | sha256sum -c -")
+    # Zone 0's RTC can lag the build host. Use the extraction time on tmpfs.
+    board_run_check(term, "tar xzmf z.tgz && test -x ./hvisor")
+    cfg["zone1_work_dir"] = directory
+    print(f"[network] verified Zone 1 archive on {iface}: {digest}", flush=True)
 
 
 def board_network_and_trans(cfg: dict[str, Any], term: Terminal) -> int:
     def run_trans() -> None:
+        if cfg.get("boot_source") == "tftp_fit":
+            pull_zone1_tftp(cfg, term)
+            return
         setup_board_network(cfg, term)
         pull_to_tmp_and_install(cfg, term)
 
@@ -859,7 +1090,12 @@ def board_zone1_start(cfg: dict[str, Any], term: Terminal) -> int:
     def run_zone1() -> None:
         board_run_check(term, f"cd {shlex.quote(work_dir)}", timeout=15.0)
         previous = term.pts_paths()
-        run_boot_script_lines(cfg, term)
+        if cfg.get("boot_source") == "tftp_fit":
+            # The checked archive contains a self-contained script. Serial output
+            # can include bracketed-paste escapes and asynchronous kernel logs.
+            board_run_check(term, "sh -e ./boot_zone1.sh", timeout=120)
+        else:
+            run_boot_script_lines(cfg, term)
         board_zone_list_shows_running(term, str(cfg.get("zone1_name", "linux2")))
         pts = term.wait_for_new_pty(previous, timeout=cfg["zone1_boot_timeout"])
         offset = term.offset()

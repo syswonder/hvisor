@@ -1,0 +1,51 @@
+/dts-v1/;
+
+/ {
+    description = "SEAWAY RK3588 Zone 0";
+    #address-cells = <1>;
+
+    images {
+        root_linux {
+            description = "Linux kernel";
+            data = /incbin/("Image");
+            type = "kernel";
+            arch = "arm64";
+            os = "linux";
+            compression = "none";
+            load = <0x09400000>;
+            entry = <0x09400000>;
+            hash-1 { algo = "sha256"; };
+        };
+
+        root_dtb {
+            description = "Device Tree Blob";
+            data = /incbin/("root.dtb");
+            type = "flat_dt";
+            arch = "arm64";
+            compression = "none";
+            load = <0x10000000>;
+            hash-1 { algo = "sha256"; };
+        };
+
+        hvisor {
+            description = "@MARKER@";
+            data = /incbin/("hvisor.raw");
+            type = "kernel";
+            arch = "arm64";
+            os = "linux";
+            compression = "none";
+            load = <0x00500000>;
+            entry = <0x00500000>;
+            hash-1 { algo = "sha256"; };
+        };
+    };
+
+    configurations {
+        default = "conf";
+        conf {
+            description = "default";
+            kernel = "hvisor";
+            fdt = "root_dtb";
+        };
+    };
+};
