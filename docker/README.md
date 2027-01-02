@@ -6,7 +6,9 @@ built locally; the project does not publish a prebuilt one.
 It contains:
 
 - rustup; the toolchain is installed from `rust-toolchain.toml` at image build time;
-- the aarch64, riscv64, loongarch64 and x86_64 cross toolchains used by `hvisor-tool`;
+- the aarch64, riscv64, loongarch64 and x86_64 cross toolchains used by `hvisor-tool`, including their libc and Linux UAPI headers;
+- `gnupg` and `arch-test` for `mmdebstrap`;
+- static qemu-user emulators and their binfmt registration configs;
 - QEMU, `dtc`, `u-boot-tools`, `mmdebstrap`, `e2fsprogs` and related tools.
 
 ## Build
@@ -83,6 +85,30 @@ docker run --rm -it \
   --device /dev/net/tun --cap-add NET_ADMIN \
   -v "$PWD:/workspace/hvisor" hvisor-dev bash
 ```
+
+### Cross-architecture rootfs builds
+
+Building a Debian rootfs for another architecture with `mmdebstrap` (in its
+chroot mode) runs target-architecture package maintainer scripts inside the
+new rootfs. The host must therefore have `binfmt_misc` registered for the
+target architecture, and the container needs mount privileges, for example:
+
+```bash
+docker run --rm -it \
+  --cap-add SYS_ADMIN \
+  --security-opt seccomp=unconfined \
+  --security-opt apparmor=unconfined \
+  -v "$PWD:/workspace/hvisor" \
+  hvisor-dev bash
+```
+
+The image provides `/usr/bin/qemu-*` and `/usr/lib/binfmt.d/*.conf` through
+`qemu-user-hwe` and `qemu-user-binfmt-hwe`, but a plain container does not
+register those entries. Installing the package or bind-mounting the host's
+`binfmt_misc` directory does not create a registration; register the target
+architecture on the host before starting the container. `mmdebstrap`'s
+chrootless mode can build without executing target binaries, but it is much
+more limited; the normal rootfs workflow needs the host registration.
 
 ## Notes
 
