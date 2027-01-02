@@ -6,4 +6,5 @@ mount -t sysfs sysfs /sys
 rm nohup.out
 mkdir -p /dev/pts
 mount -t devpts devpts /dev/pts
-./hvisor zone start zone1-linux-passthrough.json
+./hvisor virtio start virtio-backend.json &
+./hvisor zone start zone1-linux-virtio.json

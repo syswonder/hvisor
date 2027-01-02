@@ -22,9 +22,10 @@ This document describes the platform setup for running **hvisor** on the RISC-V 
 
 ### Prepare the images
 
-Place the Linux Zone0 kernel and both disk images under
-`platform/riscv64/qemu-plic/image/`. The default QEMU command opens both
-disk images even when Zone1 runs Asterinas.
+Place the Linux Zone0 kernel and disk images under
+`platform/riscv64/qemu-plic/image/`. `rootfs2.ext4` is optional for
+Asterinas; when it exists, the default QEMU command attaches it as the
+second disk. Linux Zone1 uses it as `/dev/vdb`.
 
 ```text
 image/
@@ -46,13 +47,18 @@ Build the module against the Zone0 kernel.
 
 #### Linux
 
+Enable `CONFIG_TUN=y` in the Zone0 kernel for the TAP backend.
+
 Copy the following files into `/linux/` in the Zone0 rootfs, keeping them
 all in one directory. Paths below are relative to `platform/riscv64/qemu-plic/`.
 
-- The Zone1 kernel `Image` and a copy of the guest disk `rootfs2.ext4`
+- The Zone1 kernel `Image`
 - `image/dts/zone1-linux.dtb`
 - `configs/virtio-backend.json` and `configs/zone1-linux.json`
 - `scripts/boot_zone1.sh`
+
+Keep `rootfs2.ext4` in `image/virtdisk/` on the host; it does not need to be
+copied into the Zone0 rootfs.
 
 #### Asterinas
 
@@ -110,4 +116,3 @@ shell, `uname -m` should print `riscv64`.
 Please confirm qemu-system-riscv64 version >= 10.0.0, add iommu-sys=on for machine param and iommu_platform=on for devices linked behind iommu. (refer to platform.mk)
 
 Enable IOMMU in **`kconfig/defconfig`** (`CONFIG_IOMMU`, `CONFIG_RISCV_IOMMU`, `CONFIG_SHARE_S2PT`, etc.) for hvisor.
-

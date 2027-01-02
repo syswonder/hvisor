@@ -1,7 +1,9 @@
 
 # Qemu RISC-V with Advanced Interrupt Architecture (AIA)
 
-If you are unfamiliar with the usage of hvisor config and hvisor-riscv, please refer to the corresponding JSON in scripts/boot_zone1.sh, which corresponds to board.rs.
+If you are unfamiliar with the usage of hvisor config and hvisor-riscv, please refer to the JSON files used by `scripts/boot_zone1.sh`, which correspond to `board.rs`.
+
+The Zone0 kernel needs `CONFIG_TUN=y` for the virtio-net backend.
 
 For content not specified in board.rs, please refer to the comments in `platform/riscv64/qemu-plic/board.rs` and `platform/riscv64/README.md`.
 
